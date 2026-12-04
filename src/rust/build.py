@@ -23,6 +23,15 @@ SDK = {
     "kaihen": "605b6ba6",
     "devkitA64": "r30",
 }
+# The packages of SDK, as devkitPro's pacman installs them from its repositories and [ounce].
+SDK_PACKAGES = {
+    "devkitA64": "r30-1",
+    "devkita64-binutils": "2.46.0-1",
+    "devkita64-gcc": "16.1.0-1",
+    "libounce": "20261127-1",
+    "ouncevk": "20261123.1-1",
+    "libkaihen": "20261201.1-1",
+}
 # The files the NRO takes from the pinned SDK, and their SHA-256.
 SDK_FILES = {
     "libounce/switch2_rules": "d2e301f93c51c61700ad6972f55619afb956b07ff7cdebfb7bf2353011bd3dc1",
@@ -37,10 +46,7 @@ SDK_FILES = {
     "portlibs/switch2/lib/libouncevk.a": "b7d2d6ed957a1e5139b445fdf1c59327e12666a0d41ce5474b42c805e7615ce6",
     "portlibs/switch2/include/kaihen.h": "9af7de945bab32b9025c90d23948506e5208c08a844e61eb3952e86478626f93",
 }
-# The version file of the pinned SDK, then of the public devkit
-# (github.com/ouncebrew/ounce-devkit).
 SDK_VERSION_FILE = "ounce-sdk-version.txt"
-DEVKIT_VERSION_FILE = "ounce-devkit-version.txt"
 # The builds users and testers get, and the runtime features each one turns on.
 PRODUCTION = {
     "production": "frontend",
@@ -114,22 +120,20 @@ def nacp_title(name):
     return "Moonlight NX2" if name == "production" else f"Moonlight NX2 Rust {name}"
 
 
-def installed_sdk(path, devkit=None):
-    version_file = DEVKIT_VERSION_FILE if devkit else SDK_VERSION_FILE
-    rows = [line.split() for line in (path / version_file).read_text().splitlines() if line.strip()]
+def installed_sdk(path, pinned=True):
+    files = {name: digest(path / name) for name in SDK_FILES}
+    if not pinned:
+        return {"files": files}
+    rows = [line.split() for line in (path / SDK_VERSION_FILE).read_text().splitlines() if line.strip()]
     if any(len(row) != 2 for row in rows):
-        raise ValueError(f"Unreadable {version_file}")
+        raise ValueError(f"Unreadable {SDK_VERSION_FILE}")
     version = dict(rows)
-    files = {name: digest(path / name) for name in (version_file, *SDK_FILES)}
-    if devkit and version.get("ounce-devkit") != devkit:
-        raise ValueError(f"Expected ounce-devkit {devkit}, found {version.get('ounce-devkit')}")
-    if not devkit:
-        if version != SDK:
-            raise ValueError(f"Expected the pinned SDK {SDK}")
-        changed = [name for name, sha256 in SDK_FILES.items() if files[name] != sha256]
-        if changed:
-            raise ValueError(f"The pinned SDK has a different {', '.join(changed)}")
-    return {"version": version, "files": files}
+    if version != SDK:
+        raise ValueError(f"Expected the pinned SDK {SDK}")
+    changed = [name for name, sha256 in SDK_FILES.items() if files[name] != sha256]
+    if changed:
+        raise ValueError(f"The pinned SDK has a different {', '.join(changed)}")
+    return {"version": version, "files": {SDK_VERSION_FILE: digest(path / SDK_VERSION_FILE), **files}}
 
 
 def release_error(version):
@@ -252,7 +256,7 @@ def build(args):
         if digest(library) != rust["artifact"]["sha256"]:
             raise ValueError("Rust archive checksum mismatch")
         info["rust_build"] = rust
-        info["sdk"] = installed_sdk(args.devkitpro, args.devkit)
+        info["sdk"] = installed_sdk(args.devkitpro, not args.unpinned_sdk)
         compiler = args.devkitpro / "devkitA64/bin/aarch64-none-elf-gcc"
         info["compiler"] = output(compiler, "--version").splitlines()[0]
         info["target"] = "aarch64-none-elf"
@@ -303,8 +307,8 @@ def main():
     parser.add_argument("--cargo-home", type=Path)
     parser.add_argument("--dev", type=Path)
     parser.add_argument("--devkitpro", type=Path, default=Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")))
-    parser.add_argument("--devkit", metavar="VERSION",
-                        help="the public ounce-devkit version in --devkitpro, instead of the pinned SDK")
+    parser.add_argument("--unpinned-sdk", action="store_true",
+                        help="record the SDK in --devkitpro without checking it against the pins")
     build(parser.parse_args())
 
 

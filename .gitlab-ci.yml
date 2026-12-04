@@ -1,7 +1,7 @@
-# Builds the NRO against the public ounce-devkit, so a devkit release that
-# breaks the app shows up as a failed pipeline, and builds and publishes the
-# release of a v* tag. build-production.py and the pinned SDK stay the
-# fallback for releases.
+# Builds the NRO against the pinned SDK packages and, on a schedule, the newest
+# ones, so an SDK release that breaks the app shows up as a failed pipeline,
+# and builds and publishes the release of a v* tag. build-production.py stays
+# the fallback for releases.
 
 stages:
   - build
@@ -16,7 +16,7 @@ variables:
   OUT: /tmp/moonlight-ci
 
 default:
-  image: docker.io/devkitpro/devkita64:20260219
+  image: docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
   tags:
     - saas-linux-small-amd64
   cache:
@@ -27,7 +27,7 @@ default:
     paths:
       - .cargo/
       - .rustup/
-      - .cache/ounce-devkit/
+      - .cache/dkp-pacman/
   before_script:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
@@ -73,23 +73,23 @@ nro:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
-    - python3 -B src/rust/build-devkit.py --directory "$OUT" --cache .cache/ounce-devkit
+    - python3 -B src/rust/build-devkit.py --directory "$OUT" --cache .cache/dkp-pacman
 
-nro-latest-devkit:
+nro-latest-sdk:
   extends: .nro
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
-    - python3 -B src/rust/build-devkit.py --devkit latest ${DEVKIT_NEWER_ONLY:+--newer-only}
-      --directory "$OUT" --cache .cache/ounce-devkit
+    - python3 -B src/rust/build-devkit.py --latest ${DEVKIT_NEWER_ONLY:+--newer-only}
+      --directory "$OUT" --cache .cache/dkp-pacman
 
 nro-release:
   extends: .nro
   rules: !reference [.release, rules]
   script:
     - python3 -B src/rust/build-devkit.py --release "${CI_COMMIT_TAG#v}"
-      --directory "$OUT" --cache .cache/ounce-devkit
+      --directory "$OUT" --cache .cache/dkp-pacman
   artifacts:
     expire_in: never
     paths:

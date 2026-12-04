@@ -1,24 +1,36 @@
 #!/usr/bin/env python3
 
 import argparse
-import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
-import urllib.error
 import urllib.request
 import zipfile
 
-from build import APP, BUILDS, digest, git, release_error, utc_stamp, write_json
+from build import (APP, BUILDS, SDK, SDK_PACKAGES, SDK_VERSION_FILE, digest, git, output,
+                   release_error, utc_stamp, write_json)
 
 
-RELEASES = "https://github.com/ouncebrew/ounce-devkit/releases"
-LATEST = "https://api.github.com/repos/ouncebrew/ounce-devkit/releases/latest"
-DEVKIT = "20261114"
-DEVKIT_SHA256 = "f24d5773b1ee1c2b19317f57e8ae54a60fcdcefe493a0e495297c241c4912f59"
+OUNCE_REPO = "https://pkg.ouncebrew.org"
+# The [ounce] signing key, as ounce-devkit's install.sh pins it.
+OUNCE_KEY = "DFEAE7FA965D1E6C0D41D4D75DB9FDBFA4A4DE29"
+DKP_REPO = "https://pkg.devkitpro.org/packages"
+# Where the pinned packages stay once their repository moves on; {arch} is the builder's.
+PACKAGE_URLS = {
+    "devkitA64": DKP_REPO + "/{name}-{version}-any.pkg.tar.zst",
+    "devkita64-binutils": DKP_REPO + "/linux/{arch}/{name}-{version}-{arch}.pkg.tar.zst",
+    "devkita64-gcc": DKP_REPO + "/linux/{arch}/{name}-{version}-{arch}.pkg.tar.zst",
+    "libounce": OUNCE_REPO + "/{name}-{version}-any.pkg.tar.zst",
+    "ouncevk": OUNCE_REPO + "/{name}-{version}-any.pkg.tar.zst",
+    "libkaihen": OUNCE_REPO + "/{name}-{version}-any.pkg.tar.zst",
+}
+# What an earlier devkit archive unpacked, which the packages replace.
+ARCHIVE_FILES = ("libounce/*", "portlibs/switch2/*", "switch2vars.sh")
 TOOLCHAIN = "nightly-2026-02-09"
 
 
@@ -28,41 +40,44 @@ def fetch(url):
         return response.read()
 
 
-def latest_devkit():
-    tag = json.loads(fetch(LATEST))["tag_name"]
-    if not tag.startswith("devkit-"):
-        raise ValueError(f"Unexpected devkit release tag {tag}")
-    return tag.removeprefix("devkit-")
+def add_ounce_repo(devkitpro):
+    config = devkitpro / "pacman/etc/pacman.conf"
+    if "[ounce]" in config.read_text().splitlines():
+        return
+    with tempfile.NamedTemporaryFile(suffix=".gpg") as key:
+        key.write(fetch(f"{OUNCE_REPO}/ounce.gpg"))
+        key.flush()
+        subprocess.run(["dkp-pacman-key", "--add", key.name], check=True)
+    subprocess.run(["dkp-pacman-key", "--lsign-key", OUNCE_KEY], check=True)
+    with config.open("a") as file:
+        file.write(f"\n[ounce]\nServer = {OUNCE_REPO}\n")
 
 
-def published_sha256(url):
-    try:
-        return fetch(url + ".sha256").decode().split()[0]
-    except urllib.error.HTTPError as error:
-        raise ValueError(f"No SHA-256 published for {url}: {error}") from error
+def repo_versions():
+    lines = output("dkp-pacman", "-Sp", "--print-format", "%n %v", *SDK_PACKAGES).splitlines()
+    return {name: version for name, version in map(str.split, lines) if name in SDK_PACKAGES}
 
 
-def download_devkit(version, cache):
-    name = f"ounce-devkit-{version}.tar.xz"
-    url = f"{RELEASES}/download/devkit-{version}/{name}"
-    expected = DEVKIT_SHA256 if version == DEVKIT else published_sha256(url)
-    archive = cache / name
-    if not archive.is_file() or digest(archive) != expected:
-        cache.mkdir(parents=True, exist_ok=True)
-        print(f"Downloading {url}", flush=True)
-        archive.write_bytes(fetch(url))
-    actual = digest(archive)
-    if actual != expected:
-        raise ValueError(f"{name} has SHA-256 {actual}, expected {expected}")
-    return archive, actual
-
-
-def install_devkit(archive, devkitpro):
+def install_sdk(devkitpro, cache, latest):
+    """Installs the pinned SDK packages, or the newest ones, and returns their versions."""
     if not (devkitpro / "devkitA64/bin/aarch64-none-elf-gcc").is_file():
         raise ValueError(f"{devkitpro} has no devkitA64; use the devkitpro/devkita64 image")
-    shutil.rmtree(devkitpro / "libounce", ignore_errors=True)
-    shutil.rmtree(devkitpro / "portlibs/switch2", ignore_errors=True)
-    subprocess.run(["tar", "-xJf", archive, "-C", devkitpro], check=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    install = ["dkp-pacman", "--noconfirm", "--needed", "--cachedir", str(cache.resolve()),
+               *(f"--overwrite={devkitpro / path}" for path in ARCHIVE_FILES)]
+    if latest:
+        subprocess.run([*install, "-S", *SDK_PACKAGES], check=True)
+    else:
+        arch = platform.machine()
+        subprocess.run([*install, "-U", *(PACKAGE_URLS[name].format(name=name, version=version, arch=arch)
+                                          for name, version in SDK_PACKAGES.items())], check=True)
+    lines = output("dkp-pacman", "-Q", *SDK_PACKAGES).splitlines()
+    installed = dict(map(str.split, lines))
+    if not latest:
+        if installed != SDK_PACKAGES:
+            raise ValueError(f"Installed {installed}, expected the pinned {SDK_PACKAGES}")
+        (devkitpro / SDK_VERSION_FILE).write_text("".join(f"{name} {value}\n" for name, value in SDK.items()))
+    return installed
 
 
 def install_rust():
@@ -97,33 +112,36 @@ def package(directory, nro, version):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build the production NRO against the public ounce-devkit")
-    parser.add_argument("--devkit", default=DEVKIT,
-                        help=f"the devkit version, or latest; {DEVKIT} by default")
+        description="Build the production NRO against the pinned SDK, from devkitPro's pacman")
+    parser.add_argument("--latest", action="store_true",
+                        help="build against the newest SDK packages instead of the pinned ones")
     parser.add_argument("--release", metavar="VERSION",
                         help="the release build, shown in hbmenu as VERSION, and its zip")
     parser.add_argument("--newer-only", action="store_true",
-                        help="build only when the devkit is not the pinned one")
+                        help="with --latest, build only when a package is newer than its pin")
     parser.add_argument("--directory", type=Path,
                         help="a new absolute output directory, by default one under MOONLIGHT_BUILDS")
-    parser.add_argument("--cache", type=Path, default=Path("~/.cache/ounce-devkit").expanduser(),
-                        help="where downloaded devkit archives are kept")
+    parser.add_argument("--cache", type=Path, default=Path("~/.cache/dkp-pacman").expanduser(),
+                        help="where downloaded packages are kept")
     parser.add_argument("--devkitpro", type=Path,
                         default=Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")))
     args = parser.parse_args()
     if args.release and release_error(args.release):
         parser.error(release_error(args.release))
+    if args.release and args.latest:
+        parser.error("--release builds against the pinned SDK")
 
-    version = latest_devkit() if args.devkit == "latest" else args.devkit
-    if args.newer_only and version == DEVKIT:
-        print(f"ounce-devkit {version} is the pinned version; the push builds cover it")
+    add_ounce_repo(args.devkitpro)
+    subprocess.run(["dkp-pacman", "-Sy"], check=True)
+    if args.latest and args.newer_only and repo_versions() == SDK_PACKAGES:
+        print("The SDK packages are the pinned ones; the push builds cover them")
         return
-    archive, archive_sha256 = download_devkit(version, args.cache)
-    install_devkit(archive, args.devkitpro)
+    packages = install_sdk(args.devkitpro, args.cache, args.latest)
     install_rust()
 
     revision = git("rev-parse", "HEAD")
-    name = f"release-{args.release}" if args.release else f"devkit-{version}"
+    sdk = "latest" if args.latest else SDK["ounce-sdk"]
+    name = f"release-{args.release}" if args.release else f"sdk-{sdk}"
     directory = args.directory or BUILDS / f"{utc_stamp()}-{revision[:7]}-{name}"
     branch = os.environ.get("CI_COMMIT_REF_NAME") or git("branch", "--show-current") or "detached"
     what = ["--revision", revision, "--branch", branch]
@@ -134,13 +152,14 @@ def main():
     subprocess.run([*build, "rust", "--directory", rust, *what], check=True)
     subprocess.run([*build, "nro", "--directory", nro, "--rust-directory", rust, *what,
                     "--nacp-version", args.release or f"ci-{revision[:8]}",
-                    "--devkitpro", args.devkitpro, "--devkit", version], check=True)
+                    "--devkitpro", args.devkitpro, *(["--unpinned-sdk"] if args.latest else [])],
+                   check=True)
 
     artifact = nro / "moonlight-nx2.nro"
     result = {
         "revision": revision,
-        "devkit": version,
-        "devkit_sha256": archive_sha256,
+        "sdk": sdk,
+        "sdk_packages": packages,
         "artifact": "nro/moonlight-nx2.nro",
         "bytes": artifact.stat().st_size,
         "sha256": digest(artifact),
