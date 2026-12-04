@@ -23,22 +23,24 @@ SDK = {
     "kaihen": "605b6ba6",
     "devkitA64": "r30",
 }
-SDK_FILES = (
-    "libounce/switch2_rules",
-    "libounce/switch.specs",
-    "libounce/include/switch2/services/gsv.h",
-    "libounce/lib/libnx.a",
-    "libounce/lib/libounce.a",
-    "libounce/lib/libounce_core.a",
-    "libounce/lib/libounce_malloc.a",
-    "portlibs/switch2/include/vulkan/vulkan.h",
-    "portlibs/switch2/lib/libvulkan.a",
-    "portlibs/switch2/lib/libouncevk.a",
-)
-# The version file and kaiHEN header of the pinned SDK, then of the public
-# devkit (github.com/ouncebrew/ounce-devkit).
-PINNED_SDK_FILES = ("ounce-sdk-version.txt", "portlibs/switch2/include/kaihen.h")
-DEVKIT_FILES = ("ounce-devkit-version.txt", "portlibs/switch2/include/kaihen.h")
+# The files the NRO takes from the pinned SDK, and their SHA-256.
+SDK_FILES = {
+    "libounce/switch2_rules": "d2e301f93c51c61700ad6972f55619afb956b07ff7cdebfb7bf2353011bd3dc1",
+    "libounce/switch.specs": "d2b3eade111d8067e9b5b7382c58ff7ff40aef2d3bd6db9c520673b7f8e4310a",
+    "libounce/include/switch2/services/gsv.h": "d60268e7b1e97737130cf776bf82946eaa08bb13e21f0bf8641afb1f3e79cd46",
+    "libounce/lib/libnx.a": "371e42ce7ddf34169b86adc52180fe08c7c1727e2f462008c51963296e36a1d4",
+    "libounce/lib/libounce.a": "9fe82953a070a69ed04331d7e44a89356f221dd7455f68edaa57b6758df2f990",
+    "libounce/lib/libounce_core.a": "435118921ece5c7f0aec2f2ddd7c33a5294f7fcfd3a2489e841b6ac8df81dbb3",
+    "libounce/lib/libounce_malloc.a": "1dcd6cdbba31dfd68b0849de64180038e1b6460ef5f079c1bdf2ccf2b1968ff9",
+    "portlibs/switch2/include/vulkan/vulkan.h": "72b952cc6de70ee12d118d3095e80346b42ff01cfc6f2bbb37ec01800eab1da6",
+    "portlibs/switch2/lib/libvulkan.a": "9aba20c1ad32b3df8fdbcba8d459df222d36fbc8e39173f2a81bd4a477683ea4",
+    "portlibs/switch2/lib/libouncevk.a": "b7d2d6ed957a1e5139b445fdf1c59327e12666a0d41ce5474b42c805e7615ce6",
+    "portlibs/switch2/include/kaihen.h": "9af7de945bab32b9025c90d23948506e5208c08a844e61eb3952e86478626f93",
+}
+# The version file of the pinned SDK, then of the public devkit
+# (github.com/ouncebrew/ounce-devkit).
+SDK_VERSION_FILE = "ounce-sdk-version.txt"
+DEVKIT_VERSION_FILE = "ounce-devkit-version.txt"
 # The builds users and testers get, and the runtime features each one turns on.
 PRODUCTION = {
     "production": "frontend",
@@ -113,18 +115,21 @@ def nacp_title(name):
 
 
 def installed_sdk(path, devkit=None):
-    names = (*(DEVKIT_FILES if devkit else PINNED_SDK_FILES), *SDK_FILES)
-    files = {name: (path / name).read_bytes() for name in names}
-    rows = [line.split() for line in files[names[0]].decode().splitlines() if line.strip()]
+    version_file = DEVKIT_VERSION_FILE if devkit else SDK_VERSION_FILE
+    rows = [line.split() for line in (path / version_file).read_text().splitlines() if line.strip()]
     if any(len(row) != 2 for row in rows):
-        raise ValueError(f"Unreadable {names[0]}")
+        raise ValueError(f"Unreadable {version_file}")
     version = dict(rows)
+    files = {name: digest(path / name) for name in (version_file, *SDK_FILES)}
     if devkit and version.get("ounce-devkit") != devkit:
         raise ValueError(f"Expected ounce-devkit {devkit}, found {version.get('ounce-devkit')}")
-    if not devkit and version != SDK:
-        raise ValueError(f"Expected the pinned SDK {SDK}")
-    return {"version": version,
-            "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+    if not devkit:
+        if version != SDK:
+            raise ValueError(f"Expected the pinned SDK {SDK}")
+        changed = [name for name, sha256 in SDK_FILES.items() if files[name] != sha256]
+        if changed:
+            raise ValueError(f"The pinned SDK has a different {', '.join(changed)}")
+    return {"version": version, "files": files}
 
 
 def release_error(version):
