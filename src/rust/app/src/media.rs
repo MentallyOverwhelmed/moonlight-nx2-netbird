@@ -56,6 +56,12 @@ pub enum Poll {
 /// millisecond do nothing; a failure is kept for the step to report.
 pub trait Pump {
     fn pump(&mut self, now_ms: u64);
+
+    /// Reads the video socket, true once a whole unit came that was not there when the wait
+    /// began, so a wait with nothing to decode can end. False where the socket is not read.
+    fn unit_ready(&mut self, _now_ms: u64) -> bool {
+        false
+    }
 }
 
 /// No audio to keep playing.
@@ -752,7 +758,8 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
     /// One bounded step: at most `VIDEO_RECORDS_PER_STEP` video records and
     /// `PCM_RECORDS_PER_STEP` PCM records, then a decoder poll, so a unit submitted this step can
     /// present in the same frame. The poll runs on every step that reaches it, with or without a
-    /// new unit and after EOF.
+    /// new unit and after EOF. A unit that comes while the poll waits on an empty decoder is
+    /// handed over before the step ends, but presents next step.
     pub fn step<V: Decoder, I: InputSource>(
         &mut self,
         decoder: &mut V,
@@ -766,13 +773,16 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         let now_ms = self.pumped_ms.map_or(now_ms, |pumped| pumped.max(now_ms));
         self.step_pcm(now_ms, &mut progress)?;
 
-        let mut audio = self.audio_pump();
-        let polled = decoder.poll_pumping(&mut audio);
-        audio.finish(&mut progress)?;
+        let mut pump = self.poll_pump();
+        let polled = decoder.poll_pumping(&mut pump);
+        let came_ms = pump.finish(&mut progress)?;
         match polled {
             Poll::Idle => {}
             Poll::Presented => progress.presented = true,
             Poll::Failed => return Err(Failure::Decoder),
+        }
+        if let Some(came_ms) = came_ms {
+            self.step_video(decoder, input, now_ms.max(came_ms), &mut progress)?;
         }
         progress.ended =
             self.video.video_drained() && self.held_video.is_none() && !decoder.pending();
@@ -899,13 +909,22 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         )
     }
 
-    fn audio_pump(&mut self) -> AudioPump<'_, P, D> {
-        AudioPump {
-            pcm: &mut self.pcm,
-            output: &mut self.audio,
-            held: &mut self.held_pcm,
-            pumped_ms: &mut self.pumped_ms,
-            records: 0,
+    /// The pump of the step's poll, which may also read the video socket: no record is
+    /// borrowed by then.
+    fn poll_pump(&mut self) -> PollPump<'_, P, D, VC> {
+        let had_unit = self.video.video_record().is_some();
+        PollPump {
+            audio: AudioPump {
+                pcm: &mut self.pcm,
+                output: &mut self.audio,
+                held: &mut self.held_pcm,
+                pumped_ms: &mut self.pumped_ms,
+                records: 0,
+                failure: None,
+            },
+            video: &mut self.video,
+            had_unit,
+            came_ms: None,
             failure: None,
         }
     }
@@ -980,6 +999,46 @@ impl<P: PcmChannel, D: Device> Pump for AudioPump<'_, P, D> {
             &mut self.records,
         );
         self.failure = stepped.err();
+    }
+}
+
+/// `AudioPump` that also reads the video socket for `Pump::unit_ready`.
+struct PollPump<'m, P: PcmChannel, D: Device, V: VideoChannel> {
+    audio: AudioPump<'m, P, D>,
+    video: &'m mut V,
+    had_unit: bool,
+    came_ms: Option<u64>,
+    failure: Option<Failure>,
+}
+
+impl<P: PcmChannel, D: Device, V: VideoChannel> PollPump<'_, P, D, V> {
+    /// When a unit came during the poll, for the step to hand it to the decoder.
+    fn finish(self, progress: &mut Progress) -> Result<Option<u64>, Failure> {
+        self.audio.finish(progress)?;
+        self.failure.map_or(Ok(self.came_ms), Err)
+    }
+}
+
+impl<P: PcmChannel, D: Device, V: VideoChannel> Pump for PollPump<'_, P, D, V> {
+    fn pump(&mut self, now_ms: u64) {
+        self.audio.pump(now_ms);
+    }
+
+    fn unit_ready(&mut self, now_ms: u64) -> bool {
+        if self.had_unit || self.came_ms.is_some() || self.failure.is_some() {
+            return false;
+        }
+        match self.video.pump_video(now_ms) {
+            Ok(()) => {
+                let came = self.video.video_record().is_some();
+                self.came_ms = came.then_some(now_ms);
+                came
+            }
+            Err(failure) => {
+                self.failure = Some(failure);
+                false
+            }
+        }
     }
 }
 

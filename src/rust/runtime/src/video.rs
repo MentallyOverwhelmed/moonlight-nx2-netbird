@@ -208,6 +208,8 @@ const TURN_MIN_NS: u64 = 4_000_000;
 const TURN_MAX_NS: u64 = 34_000_000;
 /// The longest a wait for the decoder goes without pumping audio.
 const SLICE_NS: u64 = 1_000_000;
+/// How often a wait with nothing in the decoder reads the video socket.
+const SOCKET_SLICE_NS: u64 = 250_000;
 /// Refreshes in a row a full decoder may hold a frame back before one is replaced: a burst
 /// of two frames costs a refresh of latency, a backlog that stays is worked off.
 const CATCH_UP_TURNS: u32 = 2;
@@ -1227,20 +1229,26 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         since >= HOLD_NS || (interactive && since >= refresh)
     }
 
-    /// Waits up to `wait_ns` for the decoder to finish a frame, pumping audio, or sleeps that
-    /// long in slices while it holds no unit.
+    /// Waits up to `wait_ns` for the decoder to finish a frame, pumping audio. While it holds
+    /// no unit, the wait reads the video socket instead and ends once a whole unit came, so
+    /// the next turn hands it over.
     fn await_frame(&mut self, audio: &mut dyn Pump, wait_ns: u64) -> Result<(), Error> {
         let deadline_ns = platform::now_ns() + wait_ns;
         loop {
-            let left_ns = deadline_ns.saturating_sub(platform::now_ns());
-            let slice_ns = left_ns.clamp(1, SLICE_NS);
-            let ready = if self.decoder.pending_units() == 0 {
+            let now_ns = platform::now_ns();
+            let left_ns = deadline_ns.saturating_sub(now_ns);
+            let (ready, slice_ns) = if self.decoder.pending_units() == 0 {
+                let slice_ns = left_ns.clamp(1, SOCKET_SLICE_NS);
+                if audio.unit_ready(now_ns / 1_000_000) {
+                    return Ok(());
+                }
                 platform::sleep_ns(slice_ns);
-                false
+                (false, slice_ns)
             } else {
-                self.look(slice_ns)?
+                let slice_ns = left_ns.clamp(1, SLICE_NS);
+                (self.look(slice_ns)?, slice_ns)
             };
-            if ready || left_ns <= SLICE_NS {
+            if ready || left_ns <= slice_ns {
                 return Ok(());
             }
             pump(audio);
