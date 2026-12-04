@@ -45,16 +45,21 @@ The script adds [ounce] to dkp-pacman, installs the pinned packages (`SDK_PACKAG
 r30-1 with GCC 16.1) by their exact package URLs, checks the installed versions and the
 hashes of the SDK files the NRO uses (`SDK_FILES`, the same pins as `build-production.py`),
 installs the pinned Rust nightly, then builds the Rust archive and the NRO into a new
-directory under `MOONLIGHT_BUILDS`. `--latest` builds against the newest packages instead.
+directory under `MOONLIGHT_BUILDS`. devkitPro's packages are only fetched when the image
+lacks them; [ounce] is synced through its own pacman configuration. `--latest` builds
+against the newest [ounce] packages instead.
 The `url` line lets Cargo fetch its git dependencies without a GitHub ssh key.
 
 ## CI
 
 `.gitlab-ci.yml` builds the NRO against the pinned SDK, checks `cargo fmt` and
 `cargo clippy` (host and device) and runs the workspace tests on every push to `main` and
-every merge request. Downloaded packages are kept in the CI cache. Scheduled pipelines
-build against the newest SDK packages, so a release that breaks the app fails a pipeline.
-With `DEVKIT_NEWER_ONLY=1` a schedule builds only when a package is newer than its pin.
+every merge request. GitLab's runners cannot reach pkg.devkitpro.org, so the jobs run in a
+builder image made from `ci/builder.Dockerfile`, which adds the pinned devkitA64 to
+devkitPro's image; the jobs then install only the [ounce] packages. Downloaded packages are
+kept in the CI cache. Scheduled pipelines build against the newest [ounce] packages, so a
+release that breaks the app fails a pipeline. With `DEVKIT_NEWER_ONLY=1` a schedule builds
+only when one of them is newer than its pin.
 The NRO, its map and the build logs are kept as job artifacts.
 
 A `v1.2.3` tag builds the release against the pinned SDK with
