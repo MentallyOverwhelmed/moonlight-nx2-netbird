@@ -810,6 +810,15 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         self.audio.as_ref().map(Output::stats)
     }
 
+    /// Gives the PCM channel and its output to another owner before the first step; the
+    /// media then plays no audio. None, and nothing taken, without both.
+    pub fn take_pcm(&mut self) -> Option<(P, Output<D>)> {
+        if self.pcm.is_none() || self.audio.is_none() || self.held_pcm.is_some() {
+            return None;
+        }
+        self.pcm.take().zip(self.audio.take())
+    }
+
     pub fn link_stats(&self) -> Option<moonlight_nx2_sunshine::video::Stats> {
         self.video.link_stats()
     }
@@ -1057,7 +1066,7 @@ impl<P: PcmChannel, D: Device, V: VideoChannel> Pump for PollPump<'_, P, D, V> {
 }
 
 /// Reads what PCM arrived, up to `PCM_RECORDS_PER_STEP` records, plays it and acknowledges it.
-fn step_pcm<P: PcmChannel, D: Device>(
+pub(crate) fn step_pcm<P: PcmChannel, D: Device>(
     pcm: &mut P,
     output: Option<&mut Output<D>>,
     held: &mut Option<[u8; HEADER_BYTES]>,

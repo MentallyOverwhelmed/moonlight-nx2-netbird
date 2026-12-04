@@ -228,6 +228,9 @@ fn device_error(error: DeviceError) -> Error {
     }
 }
 
+/// The output alone holds its slots, so it can move to the thread that plays it.
+unsafe impl<D: Device + Send> Send for Output<D> {}
+
 impl<D: Device> Output<D> {
     pub fn open(
         config: Config,

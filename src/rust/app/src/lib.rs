@@ -1,12 +1,14 @@
 //! Application controller for the Rust NRO: UI intents, authenticated control-v1 requests,
 //! media preparation and the stream lifecycle. Portable and bounded; owns no SDK objects.
 //! It allocates nothing itself, except `direct`, which talks to Sunshine through alloc buffers,
-//! `direct_stream`, which shares the live control channel, `direct_media`, which allocates its packet and frame buffers once per stream, and
+//! `direct_stream`, which shares the live control channel, `direct_media`, which allocates its packet and frame buffers once per stream,
+//! `audio_thread`, which allocates the state it shares with its thread once per stream, and
 //! `ui::hosts`, which uses alloc for the saved-host book.
 //! Component docs and tests live in moonlight-nx2-dev/src/rust/app.
 
 #![no_std]
 
+pub mod audio_thread;
 pub mod bitrate;
 pub mod clocks;
 pub mod covers;
