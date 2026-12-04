@@ -29,6 +29,127 @@ pub const FRAME_BYTES: usize = 8 << 20;
 /// Sunshine starts video right after the first ping; nothing by then fails the stream.
 pub const FIRST_VIDEO_TIMEOUT_MS: u64 = 10_000;
 
+/// When the video socket was last found empty and the last unit came, with what a second of
+/// pumps saw: an upper bound on how long a frame's first and last packets sat in the socket
+/// before a pump read them, and how evenly units came.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Arrivals {
+    empty_us: Option<u64>,
+    unit_us: Option<u64>,
+    window: ArrivalWindow,
+}
+
+impl Arrivals {
+    /// A pump at `now_us` that began `begun` frames and completed `completed` units.
+    pub fn pumped(&mut self, now_us: u64, begun: u64, completed: u64) {
+        let waited_us = self.empty_us.map(|empty| now_us.saturating_sub(empty));
+        if let Some(waited_us) = waited_us {
+            if begun != 0 {
+                self.window.start.add(waited_us);
+            }
+            if completed != 0 {
+                self.window.done.add(waited_us);
+            }
+        }
+        for _ in 0..completed {
+            if let Some(last) = self.unit_us {
+                self.window.gap(now_us.saturating_sub(last));
+            }
+            self.unit_us = Some(now_us);
+        }
+        self.window.units = self
+            .window
+            .units
+            .saturating_add(u32::try_from(completed).unwrap_or(u32::MAX));
+    }
+
+    /// The socket was read empty at `now_us`.
+    pub fn drained(&mut self, now_us: u64) {
+        self.empty_us = Some(now_us);
+    }
+
+    pub fn take(&mut self) -> ArrivalWindow {
+        core::mem::take(&mut self.window)
+    }
+}
+
+/// Count, sum and longest of a second's waits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Waits {
+    pub count: u32,
+    sum_us: u64,
+    pub max_us: u64,
+}
+
+impl Waits {
+    fn add(&mut self, us: u64) {
+        self.count = self.count.saturating_add(1);
+        self.sum_us += us;
+        self.max_us = self.max_us.max(us);
+    }
+
+    pub fn mean_us(&self) -> u64 {
+        self.sum_us.checked_div(u64::from(self.count)).unwrap_or(0)
+    }
+
+    fn text(&self) -> String {
+        format!("{}x{}/{}", self.count, self.mean_us(), self.max_us)
+    }
+}
+
+/// A second of `Arrivals`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ArrivalWindow {
+    pub units: u32,
+    /// From the socket last found empty until a pump read a frame's first packet, or the
+    /// packet that completed a unit.
+    pub start: Waits,
+    pub done: Waits,
+    gaps: u32,
+    gap_sum_us: u64,
+    gap_squares: u64,
+    pub gap_max_us: u64,
+}
+
+impl ArrivalWindow {
+    fn gap(&mut self, gap_us: u64) {
+        self.gaps = self.gaps.saturating_add(1);
+        self.gap_sum_us += gap_us;
+        self.gap_squares = self.gap_squares.saturating_add(gap_us * gap_us);
+        self.gap_max_us = self.gap_max_us.max(gap_us);
+    }
+
+    /// The spread of the time between units, 0 without two of them.
+    pub fn gap_sd_us(&self) -> u64 {
+        let gaps = u64::from(self.gaps);
+        let Some(mean) = self.gap_sum_us.checked_div(gaps) else {
+            return 0;
+        };
+        (self.gap_squares / gaps)
+            .saturating_sub(mean * mean)
+            .isqrt()
+    }
+
+    /// For the stages log line, as count x mean/max us.
+    pub fn socket_text(&self) -> String {
+        format!(
+            "socket_start={} socket_done={}",
+            self.start.text(),
+            self.done.text()
+        )
+    }
+
+    /// For the link log line.
+    pub fn units_text(&self) -> String {
+        format!(
+            "received_units={} unit_gap sd/max us={}/{}",
+            self.units,
+            self.gap_sd_us(),
+            self.gap_max_us
+        )
+    }
+}
+
 /// The `stream: link` log line: what the network delivered between two snapshots.
 pub fn link_line(now: &video::Stats, before: &video::Stats) -> String {
     let delta = |pick: fn(&video::Stats) -> u64| pick(now).saturating_sub(pick(before));
@@ -147,6 +268,7 @@ pub struct DirectVideo<U: Datagram, E: video::Events> {
     opened_ms: u64,
     draining: bool,
     refusals: Refusals,
+    arrivals: Arrivals,
 }
 
 impl<U: Datagram, E: video::Events> DirectVideo<U, E> {
@@ -166,6 +288,7 @@ impl<U: Datagram, E: video::Events> DirectVideo<U, E> {
                 opened_ms: now_ms,
                 refusals: Refusals::default(),
                 draining: false,
+                arrivals: Arrivals::default(),
             }),
             Err(_) => Err((Failure::Invalid, socket)),
         }
@@ -196,20 +319,34 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
         {
             return Err(Failure::Udp(udp::Error::Io(error)));
         }
+        let before = self.receiver.stats();
+        let mut drained = false;
         for _ in 0..VIDEO_DATAGRAMS_PER_PUMP {
             match self.socket.recv(self.receiver.buffer()) {
                 Ok(length) => {
                     self.refusals.received();
                     self.receiver.commit(length, now_us, &mut self.events);
                 }
-                Err(error) if error.is_retry() => break,
+                Err(error) if error.is_retry() => {
+                    drained = true;
+                    break;
+                }
                 Err(error) if self.refusals.fails(error, received, now_ms) => {
                     return Err(Failure::Udp(udp::Error::Io(error)));
                 }
                 Err(_) => break,
             }
         }
-        let silent = self.receiver.stats().packets == 0;
+        let after = self.receiver.stats();
+        self.arrivals.pumped(
+            now_us,
+            after.frames_begun - before.frames_begun,
+            after.frames - before.frames,
+        );
+        if drained {
+            self.arrivals.drained(self.now_us(now_ms));
+        }
+        let silent = after.packets == 0;
         if silent && now_ms.saturating_sub(self.opened_ms) >= FIRST_VIDEO_TIMEOUT_MS {
             return Err(Failure::Udp(udp::Error::ConnectTimeout));
         }
@@ -270,6 +407,10 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
 
     fn link_stats(&self) -> Option<video::Stats> {
         Some(self.receiver.stats())
+    }
+
+    fn take_arrivals(&mut self) -> Option<ArrivalWindow> {
+        Some(self.arrivals.take())
     }
 }
 

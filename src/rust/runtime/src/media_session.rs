@@ -80,6 +80,10 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
         self.media.as_ref().and_then(Media::link_stats)
     }
 
+    pub fn take_arrivals(&mut self) -> Option<moonlight_nx2_app::direct_media::ArrivalWindow> {
+        self.media.as_mut().and_then(Media::take_arrivals)
+    }
+
     pub fn begin_drain(&mut self, now_ms: u64) {
         if let Some(media) = self.media.as_mut() {
             self.closing = true;

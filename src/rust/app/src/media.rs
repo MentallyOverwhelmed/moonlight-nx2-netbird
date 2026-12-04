@@ -185,6 +185,10 @@ pub trait VideoChannel {
     fn link_stats(&self) -> Option<moonlight_nx2_sunshine::video::Stats> {
         None
     }
+    /// What the pumps saw since the last call, for a transport that reads its own socket.
+    fn take_arrivals(&mut self) -> Option<crate::direct_media::ArrivalWindow> {
+        None
+    }
 }
 
 /// Common PCM boundary: the helper's TCP channel, or audio decoded on the console.
@@ -792,6 +796,10 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
 
     pub fn link_stats(&self) -> Option<moonlight_nx2_sunshine::video::Stats> {
         self.video.link_stats()
+    }
+
+    pub fn take_arrivals(&mut self) -> Option<crate::direct_media::ArrivalWindow> {
+        self.video.take_arrivals()
     }
 
     /// Starts the bounded drain after the stop: keep stepping until `Progress.drained`, then

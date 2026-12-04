@@ -429,10 +429,11 @@ impl Stream {
         ))
     }
 
-    pub fn report(&self) {
-        let Some(running) = self.running.as_ref() else {
+    pub fn report(&mut self) {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
+        let arrivals = running.session.take_arrivals();
         let (stats, recovery) = running.counters();
         log(&format!(
             "stream: video units={} bytes={} presented={} dropped={} late={} kept={} caught_up={} refused={} decoder_oversize={} skipped={} idr_requests={}",
@@ -448,10 +449,11 @@ impl Stream {
             recovery.frames_skipped,
             recovery.idr_requests
         ));
-        log(&format!(
-            "stream: {}",
-            crate::stream_stats::take_stages_text()
-        ));
+        let stages = crate::stream_stats::take_stages_text();
+        match arrivals {
+            Some(arrivals) => log(&format!("stream: {stages} {}", arrivals.socket_text())),
+            None => log(&format!("stream: {stages}")),
+        }
         if let Some(wake) = crate::stream_stats::take_wake_text() {
             log(&format!("stream: {wake}"));
         }
@@ -466,7 +468,11 @@ impl Stream {
             log(&format!("stream: {overruns}"));
         }
         if let Some(link) = running.session.link_stats() {
-            log(&direct_media::link_line(&link, &running.link.replace(link)));
+            let line = direct_media::link_line(&link, &running.link.replace(link));
+            match arrivals {
+                Some(arrivals) => log(&format!("{line} {}", arrivals.units_text())),
+                None => log(&line),
+            }
         }
         let Some(audio) = running.audio_stats() else {
             return;

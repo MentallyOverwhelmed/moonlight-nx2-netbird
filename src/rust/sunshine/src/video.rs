@@ -111,6 +111,8 @@ pub struct Stats {
     pub fec_recovered: u64,
     pub unrecoverable_blocks: u64,
     pub frames: u64,
+    /// Frames whose first block's first packet came.
+    pub frames_begun: u64,
     pub keyframes: u64,
     pub frames_lost: u64,
     pub waiting_drops: u64,
@@ -527,6 +529,7 @@ impl Receiver {
         }
         self.started = true;
         self.current_frame = nv.frame;
+        self.stats.frames_begun += u64::from(nv.block == 0);
         let data = (nv.fec_info >> 22) as u16;
         let percentage = ((nv.fec_info & 0xff0) >> 4) as u16;
         let parity = (data * percentage).div_ceil(100);
