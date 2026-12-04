@@ -402,6 +402,7 @@ static LATE_GAP_MAX_MS: AtomicU64 = AtomicU64::new(0);
 static VBLANK_NS: AtomicU64 = AtomicU64::new(0);
 static READY_PHASES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static VRR: AtomicBool = AtomicBool::new(false);
+static PACER: AtomicBool = AtomicBool::new(false);
 
 /// An acquire that had to wait returns at a refresh: the reference for frame phases.
 const VBLANK_WAIT_NS: u64 = 500_000;
@@ -413,6 +414,15 @@ pub fn set_vrr(vrr: bool) {
 
 pub fn vrr() -> bool {
     VRR.load(Ordering::Relaxed)
+}
+
+/// Whether Smooth motion is on, set on every display poll. It acts only with VRR.
+pub fn set_pacer(pacer: bool) {
+    PACER.store(pacer, Ordering::Relaxed);
+}
+
+pub fn pacer() -> bool {
+    PACER.load(Ordering::Relaxed)
 }
 
 /// A finished frame left in the decoder for the next refresh, behind one waiting to be shown.
@@ -474,8 +484,9 @@ pub fn take_pacing_text() -> String {
     let phase = |quarter: usize| READY_PHASES[quarter].swap(0, Ordering::Relaxed);
     let window = latest().unwrap_or_default();
     format!(
-        "pacing vrr={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={}",
+        "pacing vrr={} pacer={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={}",
         vrr(),
+        pacer(),
         SHOWN_LATE.swap(0, Ordering::Relaxed),
         DISCARDED.swap(0, Ordering::Relaxed),
         sum.checked_div(u64::from(gaps)).unwrap_or(0),

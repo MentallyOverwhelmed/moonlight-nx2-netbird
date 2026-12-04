@@ -136,6 +136,7 @@ Open **Settings** before launching a game. An app can keep its own picture optio
 | Codec | AV1, with H.264 as the fallback |
 | Play audio on the PC | On / Off |
 | Optimise game settings | The PC display follows the stream's size and rate |
+| Smooth motion | Evens out frame timing on the handheld screen for about 2 ms of delay; off by default |
 | Quit host app on return | Disconnect also quits the app on the PC |
 | Hold + and - for menu | On / Off |
 | Stream info badge | A small badge with the stream mode over the video |

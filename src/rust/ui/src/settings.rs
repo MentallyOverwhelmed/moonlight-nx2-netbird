@@ -39,10 +39,11 @@ pub enum Setting {
     PadOpacity,
     Power,
     AutoBitrate,
+    SmoothMotion,
 }
 
 impl Setting {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 22;
     pub const ALL: [Setting; Self::COUNT] = [
         Setting::Size,
         Setting::Fps,
@@ -65,6 +66,7 @@ impl Setting {
         Setting::PadOpacity,
         Setting::Power,
         Setting::AutoBitrate,
+        Setting::SmoothMotion,
     ];
 
     pub fn from_index(index: usize) -> Option<Self> {
@@ -100,7 +102,11 @@ impl Setting {
             | Self::MouseSensitivity
             | Self::VirtualPad
             | Self::PadOpacity => 2,
-            Self::QuitOnReturn | Self::StreamInfo | Self::FrameCounter | Self::Theme => 3,
+            Self::QuitOnReturn
+            | Self::StreamInfo
+            | Self::FrameCounter
+            | Self::Theme
+            | Self::SmoothMotion => 3,
         }
     }
 
@@ -132,6 +138,7 @@ impl Setting {
             Self::VirtualPad => "Touch controls over the stream in handheld mode",
             Self::PadOpacity => "How strongly the touch controls show over the stream",
             Self::Power => "Auto: full clocks docked, battery saver handheld",
+            Self::SmoothMotion => "Even frame timing handheld, about 2 ms later",
         }
     }
 
@@ -420,17 +427,27 @@ const ROWS: [Row; Setting::COUNT] = [
         3,
         BitrateAim::Balanced as u8,
     ),
+    row("smoothMotion", "Smooth motion", RowKind::Toggle, 2, 0),
 ];
 
 /// The order rows are listed in on the Settings page: Auto bitrate sits under Bitrate.
 pub const LISTED: [Setting; Setting::COUNT] = {
     let mut listed = Setting::ALL;
-    let mut i = Setting::COUNT - 1;
-    while i > Setting::Bitrate as usize + 1 {
-        listed[i] = listed[i - 1];
-        i -= 1;
+    let mut from = 0;
+    let mut to = 0;
+    while from < Setting::COUNT {
+        let setting = Setting::ALL[from];
+        from += 1;
+        if matches!(setting, Setting::AutoBitrate) {
+            continue;
+        }
+        listed[to] = setting;
+        to += 1;
+        if matches!(setting, Setting::Bitrate) {
+            listed[to] = Setting::AutoBitrate;
+            to += 1;
+        }
     }
-    listed[i] = Setting::AutoBitrate;
     listed
 };
 
@@ -727,6 +744,11 @@ impl Settings {
 
     pub fn virtual_pad(&self) -> bool {
         self.on(Setting::VirtualPad)
+    }
+
+    /// Whether handheld VRR streams space their frames by the stream's cadence.
+    pub fn smooth_motion(&self) -> bool {
+        self.on(Setting::SmoothMotion)
     }
 
     /// Whether a stream keeps the console's stock clocks: Performance, or Auto docked.

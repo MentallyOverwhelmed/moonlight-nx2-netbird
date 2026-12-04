@@ -21,6 +21,7 @@
 - The stream switches resolution when you dock or undock
 - Bitrate from a network test, or 5–150 Mbps
 - Auto bitrate leans to Quality, Balanced or Speed
+- Smooth motion: even frame timing on the handheld screen, about 2 ms later
 - Optimise game settings: the PC display follows the stream's size and rate
 - Stream info badge and frame counter, with a latency breakdown in Full stats
 - A warning when the network can't keep up
