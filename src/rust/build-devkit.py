@@ -29,6 +29,7 @@ PACKAGE_URLS = {
     "ouncevk": OUNCE_REPO + "/{name}-{version}-any.pkg.tar.zst",
     "libkaihen": OUNCE_REPO + "/{name}-{version}-any.pkg.tar.zst",
 }
+OUNCE_PACKAGES = ("libounce", "ouncevk", "libkaihen")
 # What an earlier devkit archive unpacked, which the packages replace.
 ARCHIVE_FILES = ("libounce/*", "portlibs/switch2/*", "switch2vars.sh")
 TOOLCHAIN = "nightly-2026-02-09"
@@ -41,38 +42,54 @@ def fetch(url):
 
 
 def add_ounce_repo(devkitpro):
+    """A copy of pacman.conf with [ounce] as its only repository, so nothing syncs from devkitPro."""
     config = devkitpro / "pacman/etc/pacman.conf"
-    if "[ounce]" in config.read_text().splitlines():
+    ounce = config.with_name("ounce.conf")
+    if not ounce.is_file():
+        with tempfile.NamedTemporaryFile(suffix=".gpg") as key:
+            key.write(fetch(f"{OUNCE_REPO}/ounce.gpg"))
+            key.flush()
+            subprocess.run(["dkp-pacman-key", "--add", key.name], check=True)
+        subprocess.run(["dkp-pacman-key", "--lsign-key", OUNCE_KEY], check=True)
+        options = config.read_text().split("\n[", 1)[0]
+        ounce.write_text(f"{options}\n[ounce]\nServer = {OUNCE_REPO}\n")
+    return ounce
+
+
+def repo_versions(ounce):
+    lines = output("dkp-pacman", "--config", ounce, "-Sp", "--print-format", "%n %v",
+                   *OUNCE_PACKAGES).splitlines()
+    return {name: version for name, version in map(str.split, lines) if name in OUNCE_PACKAGES}
+
+
+def installed_versions(names):
+    lines = subprocess.run(["dkp-pacman", "-Q", *names], capture_output=True, text=True).stdout
+    return dict(map(str.split, lines.splitlines()))
+
+
+def install_toolchain(devkitpro, install):
+    """devkitPro's pinned packages, unless the image already has them; only these need devkitPro."""
+    toolchain = {name: version for name, version in SDK_PACKAGES.items() if name not in OUNCE_PACKAGES}
+    if installed_versions(toolchain) == toolchain:
         return
-    with tempfile.NamedTemporaryFile(suffix=".gpg") as key:
-        key.write(fetch(f"{OUNCE_REPO}/ounce.gpg"))
-        key.flush()
-        subprocess.run(["dkp-pacman-key", "--add", key.name], check=True)
-    subprocess.run(["dkp-pacman-key", "--lsign-key", OUNCE_KEY], check=True)
-    with config.open("a") as file:
-        file.write(f"\n[ounce]\nServer = {OUNCE_REPO}\n")
-
-
-def repo_versions():
-    lines = output("dkp-pacman", "-Sp", "--print-format", "%n %v", *SDK_PACKAGES).splitlines()
-    return {name: version for name, version in map(str.split, lines) if name in SDK_PACKAGES}
-
-
-def install_sdk(devkitpro, cache, latest):
-    """Installs the pinned SDK packages, or the newest ones, and returns their versions."""
     if not (devkitpro / "devkitA64/bin/aarch64-none-elf-gcc").is_file():
         raise ValueError(f"{devkitpro} has no devkitA64; use the devkitpro/devkita64 image")
-    cache.mkdir(parents=True, exist_ok=True)
-    install = ["dkp-pacman", "--noconfirm", "--needed", "--cachedir", str(cache.resolve()),
-               *(f"--overwrite={devkitpro / path}" for path in ARCHIVE_FILES)]
+    subprocess.run(["dkp-pacman", "-Sy"], check=True)
+    arch = platform.machine()
+    subprocess.run([*install, "-U", *(PACKAGE_URLS[name].format(name=name, version=version, arch=arch)
+                                      for name, version in toolchain.items())], check=True)
+
+
+def install_sdk(devkitpro, install, ounce, latest):
+    """Installs the pinned SDK packages, or the newest [ounce] ones, and returns their versions."""
+    install_toolchain(devkitpro, install)
     if latest:
-        subprocess.run([*install, "-S", *SDK_PACKAGES], check=True)
+        subprocess.run([*install, "--config", str(ounce), "-S", *OUNCE_PACKAGES], check=True)
     else:
-        arch = platform.machine()
-        subprocess.run([*install, "-U", *(PACKAGE_URLS[name].format(name=name, version=version, arch=arch)
-                                          for name, version in SDK_PACKAGES.items())], check=True)
-    lines = output("dkp-pacman", "-Q", *SDK_PACKAGES).splitlines()
-    installed = dict(map(str.split, lines))
+        subprocess.run([*install, "--config", str(ounce), "-U",
+                        *(PACKAGE_URLS[name].format(name=name, version=SDK_PACKAGES[name])
+                          for name in OUNCE_PACKAGES)], check=True)
+    installed = installed_versions(SDK_PACKAGES)
     if not latest:
         if installed != SDK_PACKAGES:
             raise ValueError(f"Installed {installed}, expected the pinned {SDK_PACKAGES}")
@@ -114,11 +131,13 @@ def main():
     parser = argparse.ArgumentParser(
         description="Build the production NRO against the pinned SDK, from devkitPro's pacman")
     parser.add_argument("--latest", action="store_true",
-                        help="build against the newest SDK packages instead of the pinned ones")
+                        help="build against the newest [ounce] packages instead of the pinned ones")
+    parser.add_argument("--toolchain-only", action="store_true",
+                        help="only install devkitPro's pinned packages, as the builder image does")
     parser.add_argument("--release", metavar="VERSION",
                         help="the release build, shown in hbmenu as VERSION, and its zip")
     parser.add_argument("--newer-only", action="store_true",
-                        help="with --latest, build only when a package is newer than its pin")
+                        help="with --latest, build only when an [ounce] package is newer than its pin")
     parser.add_argument("--directory", type=Path,
                         help="a new absolute output directory, by default one under MOONLIGHT_BUILDS")
     parser.add_argument("--cache", type=Path, default=Path("~/.cache/dkp-pacman").expanduser(),
@@ -131,12 +150,19 @@ def main():
     if args.release and args.latest:
         parser.error("--release builds against the pinned SDK")
 
-    add_ounce_repo(args.devkitpro)
-    subprocess.run(["dkp-pacman", "-Sy"], check=True)
-    if args.latest and args.newer_only and repo_versions() == SDK_PACKAGES:
-        print("The SDK packages are the pinned ones; the push builds cover them")
+    args.cache.mkdir(parents=True, exist_ok=True)
+    install = ["dkp-pacman", "--noconfirm", "--needed", "--cachedir", str(args.cache.resolve()),
+               *(f"--overwrite={args.devkitpro / path}" for path in ARCHIVE_FILES)]
+    if args.toolchain_only:
+        install_toolchain(args.devkitpro, install)
         return
-    packages = install_sdk(args.devkitpro, args.cache, args.latest)
+    ounce = add_ounce_repo(args.devkitpro)
+    subprocess.run(["dkp-pacman", "--config", str(ounce), "-Sy"], check=True)
+    if args.latest and args.newer_only and repo_versions(ounce) == {
+            name: SDK_PACKAGES[name] for name in OUNCE_PACKAGES}:
+        print("The [ounce] packages are the pinned ones; the push builds cover them")
+        return
+    packages = install_sdk(args.devkitpro, install, ounce, args.latest)
     install_rust()
 
     revision = git("rev-parse", "HEAD")
