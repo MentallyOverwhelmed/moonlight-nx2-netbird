@@ -20,6 +20,7 @@ unsafe extern "C" {
     ) -> bool;
     fn moonlightAudioThreadStart() -> bool;
     fn moonlightAudioThreadJoin();
+    fn moonlightAudioThreadCore() -> i32;
 }
 
 pub type AudioThread =
@@ -79,4 +80,9 @@ impl Thread for SdkThread {
     fn join(self) {
         unsafe { moonlightAudioThreadJoin() }
     }
+}
+
+/// The core the audio thread runs on, once it has run.
+pub fn core() -> Option<u32> {
+    u32::try_from(unsafe { moonlightAudioThreadCore() }).ok()
 }

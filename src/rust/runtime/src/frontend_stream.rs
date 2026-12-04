@@ -15,9 +15,10 @@ use crate::{
     render::Renderer,
     video::{self, Video},
 };
-use alloc::{boxed::Box, format, vec};
+use alloc::{boxed::Box, format, string::String, vec};
 use core::cell::Cell;
 use moonlight_nx2_app::{
+    audio_thread::Report,
     clocks::Signals,
     direct_media::{self, ControlEvents, DirectAudio, DirectVideo},
     direct_stream::Outbox,
@@ -119,10 +120,14 @@ impl Running {
         (self.session.video_stats(), self.session.video_recovery())
     }
 
-    fn audio_stats(&mut self) -> Option<audio::Stats> {
+    /// The output's figures, and the thread's when it plays them.
+    fn audio_report(&mut self) -> Option<(audio::Stats, Option<Report>)> {
         match self.audio.as_mut() {
-            Some(thread) => Some(thread.take_report().audio),
-            None => self.session.audio_stats(),
+            Some(thread) => {
+                let report = thread.take_report();
+                Some((report.audio, Some(report)))
+            }
+            None => self.session.audio_stats().map(|audio| (audio, None)),
         }
     }
 
@@ -534,11 +539,24 @@ impl Stream {
                 None => log(&line),
             }
         }
-        let Some(audio) = running.audio_stats() else {
+        let Some((audio, thread)) = running.audio_report() else {
             return;
         };
+        let (pump_gap_ms, thread) = match thread {
+            Some(report) => (
+                report.longest_gap_us / 1000,
+                format!(
+                    " wakes={} late_wakes={} turn_us={} core={}",
+                    report.wakes,
+                    report.late_wakes,
+                    report.longest_turn_us,
+                    crate::audio_thread::core().map_or(-1, i64::from)
+                ),
+            ),
+            None => (audio.longest_pump_gap_ms, String::new()),
+        };
         log(&format!(
-            "stream: audio received={} queued={} played={} dropped={} overflow={} cuts={} underruns={} gap_ms={} longest_empty_ms={} empties={} empty_ms={} empties<2/<5/<10/more_ms={}/{}/{}/{} depth_ms={}..{} pump_gap_ms={}",
+            "stream: audio received={} queued={} played={} dropped={} overflow={} cuts={} underruns={} gap_ms={} longest_empty_ms={} empties={} empty_ms={} empties<2/<5/<10/more_ms={}/{}/{}/{} depth_ms={}..{} pump_gap_ms={pump_gap_ms}{thread}",
             audio.received,
             audio.appended,
             audio.released,
@@ -556,7 +574,6 @@ impl Stream {
             audio.empty_spells[3],
             audio.second_low_depth_ms,
             audio.second_high_depth_ms,
-            audio.longest_pump_gap_ms
         ));
     }
 

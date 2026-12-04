@@ -820,12 +820,14 @@ static struct {
     void *argument;
     bool created;
     bool started;
+    int32_t core;
 } audio_thread;
 static char audio_stack[AUDIO_STACK_BYTES] __attribute__((aligned(0x1000)));
 
 static void audio_main(void *unused)
 {
     (void)unused;
+    __atomic_store_n(&audio_thread.core, (int32_t)svcGetCurrentProcessorNumber(), __ATOMIC_RELAXED);
     audio_thread.entry(audio_thread.argument);
 }
 
@@ -850,6 +852,7 @@ bool moonlightAudioThreadCreate(void (*entry)(void *), void *argument, int32_t *
     }
     audio_thread.entry = entry;
     audio_thread.argument = argument;
+    audio_thread.core = -1;
     Result rc = threadCreate(&audio_thread.thread, audio_main, NULL, audio_stack, AUDIO_STACK_BYTES,
                              *priority, *core);
     if (R_FAILED(rc) && *core != -2) {
@@ -877,6 +880,12 @@ void moonlightAudioThreadJoin(void)
     threadClose(&audio_thread.thread);
     audio_thread.created = false;
     audio_thread.started = false;
+}
+
+/* The core the audio thread runs on, -1 before it first ran. */
+int32_t moonlightAudioThreadCore(void)
+{
+    return __atomic_load_n(&audio_thread.core, __ATOMIC_RELAXED);
 }
 
 bool moonlightPlatformFinish(void)
