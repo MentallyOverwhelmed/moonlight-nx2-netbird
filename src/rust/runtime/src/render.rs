@@ -558,6 +558,18 @@ impl Renderer {
         self.objects.present(interactive, audio, bound_ns)
     }
 
+    /// Waits for the GPU's frames as `input_mut` and `storage_mut` do, pumping `audio` between
+    /// slices of the wait, so the loop's wait for the display can be watched.
+    pub fn settle_pumping(&mut self, audio: &mut dyn Pump) -> Result<(), Error> {
+        self.active()?;
+        let deadline_ns = sdk::now_ns().saturating_add(WAIT_NS);
+        for index in 0..2 {
+            self.objects
+                .wait_flight_pumping(index, deadline_ns, audio)?;
+        }
+        Ok(())
+    }
+
     /// Whether memory the decoder owns can be imported as a copy source.
     pub fn host_import(&self) -> bool {
         self.objects.host_api.is_some()

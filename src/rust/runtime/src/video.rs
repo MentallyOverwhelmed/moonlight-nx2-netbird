@@ -1264,6 +1264,27 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         }
     }
 
+    /// Waits for the renderer before the loop's own wait for it does, which lasts until the
+    /// display takes the last frame, glancing at the decoder meanwhile so a frame that
+    /// finishes then is seen finished then.
+    pub fn settle(&mut self, renderer: &mut Renderer) {
+        if self.closed || self.failure.is_some() {
+            return;
+        }
+        let start_ns = platform::now_ns();
+        let mut watch = Watch {
+            decoder: &mut self.decoder,
+            ready_ns: &mut self.ready_ns,
+            audio: &mut (),
+            error: None,
+        };
+        let _ = renderer.settle_pumping(&mut watch);
+        if let Some(error) = watch.error {
+            self.fail(Error::Decoder(error));
+        }
+        stream_stats::stage(Stage::Settle, start_ns, platform::now_ns());
+    }
+
     pub fn consume_tick<'t>(&'t mut self, renderer: &'t mut Renderer) -> Tick<'t, 'a, B, N> {
         Tick {
             video: self,

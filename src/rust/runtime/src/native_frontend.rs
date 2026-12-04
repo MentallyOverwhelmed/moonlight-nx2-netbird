@@ -250,6 +250,7 @@ fn execute(
     while unsafe { sdk::appletMainLoop() } && !app.exiting() && !sdk::process_retired() {
         let now = unsafe { sdk::moonlightNowNs() };
         turns.begin(now);
+        stream.settle(renderer);
         let input = match sampler
             .read(renderer, app.screen() != Screen::Streaming)
             .and_then(|_| input_gate.filter(renderer.input_mut()?))

@@ -147,9 +147,11 @@ pub enum Stage {
     Upload,
     /// One present call.
     Present,
+    /// The loop's wait for the GPU and the display before a turn.
+    Settle,
 }
 
-const STAGES: usize = 6;
+const STAGES: usize = 7;
 
 #[derive(Clone, Copy, Default)]
 pub struct StageTime {
@@ -182,7 +184,7 @@ pub fn stage(stage: Stage, started_ns: u64, ended_ns: u64) {
         Stage::Poll => Some(Site::Poll),
         Stage::Readback => Some(Site::Readback),
         Stage::Upload => Some(Site::Upload),
-        Stage::Output | Stage::Present => None,
+        Stage::Output | Stage::Present | Stage::Settle => None,
     };
     if let Some(site) = site
         && elapsed_ns > frame_ns().unwrap_or(FRAME_DEFAULT_NS)
@@ -228,10 +230,10 @@ pub fn take_stages() -> [StageTime; STAGES] {
 
 /// The stage times since the last call, as the text of a log line.
 pub fn take_stages_text() -> String {
-    let [submit, poll, output, readback, upload, present] =
+    let [submit, poll, output, readback, upload, present, settle] =
         take_stages().map(|stage| format!("{}x{}/{}", stage.count, stage.mean_us, stage.max_us));
     format!(
-        "stages count x mean/max us submit={submit} poll={poll} output={output} readback={readback} upload={upload} present={present}"
+        "stages count x mean/max us submit={submit} poll={poll} output={output} readback={readback} upload={upload} present={present} settle={settle}"
     )
 }
 

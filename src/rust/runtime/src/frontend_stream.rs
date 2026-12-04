@@ -331,6 +331,13 @@ impl Stream {
         running.session.begin_drain(now_ms);
     }
 
+    /// Waits for the renderer with the stream's decoder watched, while a stream runs.
+    pub fn settle(&mut self, renderer: &mut Renderer) {
+        if let Some(running) = self.running.as_mut() {
+            running.session.settle(renderer);
+        }
+    }
+
     pub fn pump<F: Files + Clone>(
         &mut self,
         client: &mut Client<F>,

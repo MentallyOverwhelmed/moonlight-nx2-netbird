@@ -120,6 +120,11 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
         })
     }
 
+    /// See `Video::settle`.
+    pub fn settle(&mut self, renderer: &mut Renderer) {
+        self.video.settle(renderer);
+    }
+
     pub fn step(
         &mut self,
         renderer: &mut Renderer,
