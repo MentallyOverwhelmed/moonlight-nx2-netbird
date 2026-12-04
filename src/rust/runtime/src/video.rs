@@ -17,7 +17,7 @@ use moonlight_nx2_core::{
     frame::{Frame, Layout, Matrix, Plane},
     media::Header,
     recovery::{self, Decision, Recovery},
-    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Stages, StreamStats},
+    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacing, Stages, StreamStats},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,13 +86,16 @@ enum Taken {
     Kept(usize, Layout),
 }
 
-/// When a frame's unit went to the decoder, when the decoder took it up and when its frame
-/// was taken.
+/// When a frame's unit went to the decoder, when the decoder took it up, when its frame was
+/// first seen finished and when it was taken.
 #[derive(Clone, Copy)]
 struct DecoderTiming {
     submitted: u64,
     started: u64,
+    ready: u64,
     decoded: u64,
+    /// The frame finished in an earlier turn than the one that took it.
+    left: bool,
 }
 
 impl DecoderTiming {
@@ -111,6 +114,7 @@ struct Timing {
     latency_us: u64,
     latency_max_us: u64,
     stages: Stages,
+    pacing: Pacing,
     dropped_start: u64,
     presented_start: u64,
 }
@@ -120,11 +124,14 @@ impl Timing {
         let DecoderTiming {
             submitted,
             started,
+            ready,
             decoded,
+            left,
         } = decoder;
         let received = received_us.map(|received_us| received_us.saturating_mul(1000));
         self.stages
             .record(received, submitted, started, decoded, returned);
+        self.pacing.parked(decoded.saturating_sub(ready), left);
         let decode_us = decoded.saturating_sub(submitted) / 1000;
         let latency_us = returned.saturating_sub(submitted) / 1000;
         self.frames += 1;
@@ -168,6 +175,12 @@ impl Timing {
             decoder_wait_mean_us: self.stages.wait_mean_us().unwrap_or(0),
             decoder_mean_us: self.stages.decode_mean_us().unwrap_or(0),
             display_mean_us: self.stages.display_mean_us().unwrap_or(0),
+            parked_mean_us: self.pacing.parked_mean_us().unwrap_or(0),
+            parked_max_us: self.pacing.parked_max_us,
+            parked_frames: self.pacing.parked_frames,
+            gap_sd_us: self.pacing.gap_sd_us().unwrap_or(0),
+            gap_max_us: self.pacing.gap_max_us,
+            gaps_over: self.pacing.gaps_over,
         });
         self.restart(now, stats);
     }
@@ -216,6 +229,38 @@ fn copy_in(renderer: &mut Renderer, frame: &Frame<'_>, keep: bool) -> Result<Tak
 
 fn pump(audio: &mut dyn Pump) {
     audio.pump(platform::now_ns() / 1_000_000);
+}
+
+/// Checks without waiting whether the oldest unit's frame has finished, noting when it was
+/// first seen so.
+fn glance<B: Backend<N>, const N: usize>(
+    decoder: &mut Decoder<'_, B, N>,
+    ready_ns: &mut Option<u64>,
+) -> Result<(), decoder::Error> {
+    if ready_ns.is_none() && decoder.pending_units() != 0 && decoder.wait(0)? {
+        *ready_ns = Some(platform::now_ns());
+    }
+    Ok(())
+}
+
+/// Pumps audio while a present waits and glances at the decoder, so a frame that finishes
+/// meanwhile is seen finished then rather than when it is taken.
+struct Watch<'w, 'a, B: Backend<N>, const N: usize> {
+    decoder: &'w mut Decoder<'a, B, N>,
+    ready_ns: &'w mut Option<u64>,
+    audio: &'w mut dyn Pump,
+    error: Option<decoder::Error>,
+}
+
+impl<B: Backend<N>, const N: usize> Pump for Watch<'_, '_, B, N> {
+    fn pump(&mut self, now_ms: u64) {
+        self.audio.pump(now_ms);
+        if self.error.is_none()
+            && let Err(error) = glance(self.decoder, self.ready_ns)
+        {
+            self.error = Some(error);
+        }
+    }
 }
 
 /// When the current turn started and how long turns last, for the wait in `wake`.
@@ -274,6 +319,11 @@ pub struct Video<'a, B: Backend<N>, const N: usize = SURFACES> {
     late_turns: u32,
     backlog: Backlog,
     last_present_ns: u64,
+    /// When the oldest unit's frame was first seen finished, until it is taken.
+    ready_ns: Option<u64>,
+    /// One frame of the stream, and when the last frame was presented.
+    frame_ns: u64,
+    last_frame_ns: u64,
     timing: Timing,
     presentation: Option<Presentation>,
     turns: Turns,
@@ -329,6 +379,9 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             late_turns: 0,
             backlog: Backlog::default(),
             last_present_ns: 0,
+            ready_ns: None,
+            frame_ns: 1_000_000_000 / u64::from(config.fps.max(1)),
+            last_frame_ns: 0,
             timing: Timing::default(),
             presentation: None,
             turns: Turns::default(),
@@ -719,6 +772,19 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         Ok(())
     }
 
+    /// Waits up to `timeout_ns` for the oldest unit's frame without taking it, noting when it
+    /// was first seen finished.
+    fn look(&mut self, timeout_ns: u64) -> Result<bool, Error> {
+        let ready = self
+            .decoder
+            .wait(timeout_ns)
+            .map_err(|error| self.fail(Error::Decoder(error)))?;
+        if ready && self.ready_ns.is_none() {
+            self.ready_ns = Some(platform::now_ns());
+        }
+        Ok(ready)
+    }
+
     /// Waits up to the turn's share for the oldest unit's frame, so it is shown on this turn
     /// rather than the next. Audio is pumped between slices of the wait.
     fn wake(&mut self, audio: &mut dyn Pump) -> Result<(), Error> {
@@ -732,10 +798,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         let deadline_ns = start_ns + budget_ns;
         let ready = loop {
             let left_ns = deadline_ns.saturating_sub(platform::now_ns());
-            let ready = self
-                .decoder
-                .wait(left_ns.clamp(1, SLICE_NS))
-                .map_err(|error| self.fail(Error::Decoder(error)))?;
+            let ready = self.look(left_ns.clamp(1, SLICE_NS))?;
             if ready || left_ns <= SLICE_NS {
                 break ready;
             }
@@ -907,6 +970,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         let arrival = self.arrivals[index].unwrap().received_us;
         let submitted_ns = self.arrivals[index].unwrap().submitted_ns;
         let decoded_ns = platform::now_ns();
+        let ready_ns = self.ready_ns.take().unwrap_or(decoded_ns);
         let started_ns = self.queue.start(submitted_ns, decoded_ns);
         stream_stats::stage(Stage::Output, submitted_ns, poll_start_ns);
         self.stats.dropped += index as u64;
@@ -943,7 +1007,9 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         let timing = DecoderTiming {
             submitted: submitted_ns,
             started: started_ns,
+            ready: ready_ns,
             decoded: decoded_ns,
+            left: ready_ns <= self.turns.started_ns,
         };
         match taken? {
             Taken::Dropped => {
@@ -992,8 +1058,18 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         self.active()?;
         pump(audio);
         let present_start_ns = platform::now_ns();
-        let shown = renderer.present_pumping(interactive, audio);
+        let mut watch = Watch {
+            decoder: &mut self.decoder,
+            ready_ns: &mut self.ready_ns,
+            audio,
+            error: None,
+        };
+        let shown = renderer.present_pumping(interactive, &mut watch);
+        let glanced = watch.error;
         stream_stats::stage(Stage::Present, present_start_ns, platform::now_ns());
+        if let Some(error) = glanced {
+            return Err(self.fail(Error::Decoder(error)));
+        }
         match shown {
             Ok(()) => {
                 self.last_present_ns = platform::now_ns();
@@ -1001,6 +1077,11 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 self.pending = false;
                 self.stats.presented += u64::from(presented);
                 if presented {
+                    if self.last_frame_ns != 0 {
+                        let gap_ns = self.last_present_ns - self.last_frame_ns;
+                        self.timing.pacing.gap(gap_ns, self.frame_ns);
+                    }
+                    self.last_frame_ns = self.last_present_ns;
                     let received_us = self.pending_arrival.take();
                     if let Some(decoder) = self.pending_timing.take() {
                         self.timing.record(received_us, decoder, platform::now_ns());
@@ -1132,9 +1213,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 platform::sleep_ns(slice_ns);
                 false
             } else {
-                self.decoder
-                    .wait(slice_ns)
-                    .map_err(|error| self.fail(Error::Decoder(error)))?
+                self.look(slice_ns)?
             };
             if ready || left_ns <= SLICE_NS {
                 return Ok(());
@@ -1160,6 +1239,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         self.kept = None;
         self.pending_arrival = None;
         self.pending_timing = None;
+        self.ready_ns = None;
         crate::stream_stats::clear();
         Ok(())
     }
@@ -1169,6 +1249,12 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         renderer: &'t mut Renderer,
         interactive: bool,
     ) -> Tick<'t, 'a, B, N> {
+        if !self.closed
+            && self.failure.is_none()
+            && let Err(error) = glance(&mut self.decoder, &mut self.ready_ns)
+        {
+            self.fail(Error::Decoder(error));
+        }
         self.turns.start(platform::now_ns());
         Tick {
             video: self,

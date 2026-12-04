@@ -26,6 +26,16 @@ pub struct StreamStats {
     pub decoder_mean_us: u32,
     /// Mean from a decoded frame until its present returned.
     pub display_mean_us: u32,
+    /// Mean and longest a presented frame sat finished in the decoder before it was taken.
+    pub parked_mean_us: u32,
+    pub parked_max_us: u32,
+    /// Presented frames that finished in an earlier turn than the one that took them.
+    pub parked_frames: u32,
+    /// Spread and longest of the intervals between presented frames.
+    pub gap_sd_us: u32,
+    pub gap_max_us: u32,
+    /// Intervals between presented frames over one and a half stream frames.
+    pub gaps_over: u32,
 }
 
 /// The time the presented frames of a window spent in each stage, summed on one ns clock.
@@ -76,6 +86,62 @@ impl Stages {
 
     pub fn display_mean_us(&self) -> Option<u32> {
         mean_us(self.display_ns, self.frames)
+    }
+}
+
+/// How evenly a window's frames were presented, and how long their frames sat finished in the
+/// decoder before they were taken.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pacing {
+    pub gaps: u32,
+    gap_sum_us: u64,
+    gap_squares: u64,
+    pub gap_max_us: u32,
+    /// Gaps over one and a half stream frames: a frame shown late, or not at all.
+    pub gaps_over: u32,
+    pub frames: u32,
+    parked_sum_us: u64,
+    pub parked_max_us: u32,
+    /// Frames that finished in an earlier turn than the one that took them.
+    pub parked_frames: u32,
+}
+
+impl Pacing {
+    /// The time between two presented frames of a stream sending one every `frame_ns`.
+    pub fn gap(&mut self, gap_ns: u64, frame_ns: u64) {
+        let gap_us = u32::try_from(gap_ns / 1000).unwrap_or(u32::MAX);
+        self.gaps = self.gaps.saturating_add(1);
+        self.gap_sum_us += u64::from(gap_us);
+        self.gap_squares = self
+            .gap_squares
+            .saturating_add(u64::from(gap_us) * u64::from(gap_us));
+        self.gap_max_us = self.gap_max_us.max(gap_us);
+        if gap_ns.saturating_mul(2) > frame_ns.saturating_mul(3) {
+            self.gaps_over = self.gaps_over.saturating_add(1);
+        }
+    }
+
+    /// A presented frame that sat `parked_ns` finished before it was taken, `left` when it
+    /// finished in an earlier turn.
+    pub fn parked(&mut self, parked_ns: u64, left: bool) {
+        let parked_us = u32::try_from(parked_ns / 1000).unwrap_or(u32::MAX);
+        self.frames = self.frames.saturating_add(1);
+        self.parked_sum_us += u64::from(parked_us);
+        self.parked_max_us = self.parked_max_us.max(parked_us);
+        self.parked_frames = self.parked_frames.saturating_add(u32::from(left));
+    }
+
+    pub fn parked_mean_us(&self) -> Option<u32> {
+        self.parked_sum_us
+            .checked_div(u64::from(self.frames))
+            .map(|mean| u32::try_from(mean).unwrap_or(u32::MAX))
+    }
+
+    pub fn gap_sd_us(&self) -> Option<u32> {
+        let gaps = u64::from(self.gaps);
+        let mean = self.gap_sum_us.checked_div(gaps)?;
+        let variance = (self.gap_squares / gaps).saturating_sub(mean * mean);
+        Some(u32::try_from(variance.isqrt()).unwrap_or(u32::MAX))
     }
 }
 

@@ -7,7 +7,7 @@ use alloc::{format, string::String};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use moonlight_nx2_core::stats::StreamStats;
 
-const FIELDS: usize = 18;
+const FIELDS: usize = 24;
 
 static VALID: AtomicBool = AtomicBool::new(false);
 static IDR_WANTED: AtomicBool = AtomicBool::new(false);
@@ -41,6 +41,12 @@ pub fn latest() -> Option<StreamStats> {
         decoder_wait_mean_us: field(15),
         decoder_mean_us: field(16),
         display_mean_us: field(17),
+        parked_mean_us: field(18),
+        parked_max_us: field(19),
+        parked_frames: field(20),
+        gap_sd_us: field(21),
+        gap_max_us: field(22),
+        gaps_over: field(23),
     })
 }
 
@@ -64,6 +70,12 @@ pub fn publish(stats: StreamStats) {
         stats.decoder_wait_mean_us,
         stats.decoder_mean_us,
         stats.display_mean_us,
+        stats.parked_mean_us,
+        stats.parked_max_us,
+        stats.parked_frames,
+        stats.gap_sd_us,
+        stats.gap_max_us,
+        stats.gaps_over,
     ];
     for (slot, value) in LATEST.iter().zip(fields) {
         slot.store(value, Ordering::Relaxed);
@@ -450,14 +462,17 @@ pub fn frame_ready(now_ns: u64) {
 
 /// Frames held back and replaced since the last call, the spacing of the held ones and the
 /// quarter of the refresh frames finished in, counted from the last refresh an acquire saw.
+/// Then, from the last window, how long shown frames sat finished in the decoder and how
+/// evenly they were presented.
 pub fn take_pacing_text() -> String {
     let gaps = LATE_GAPS.swap(0, Ordering::Relaxed);
     let sum = LATE_GAP_SUM_MS.swap(0, Ordering::Relaxed);
     let min = LATE_GAP_MIN_MS.swap(u64::MAX, Ordering::Relaxed);
     let max = LATE_GAP_MAX_MS.swap(0, Ordering::Relaxed);
     let phase = |quarter: usize| READY_PHASES[quarter].swap(0, Ordering::Relaxed);
+    let window = latest().unwrap_or_default();
     format!(
-        "pacing vrr={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{}",
+        "pacing vrr={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={}",
         vrr(),
         SHOWN_LATE.swap(0, Ordering::Relaxed),
         DISCARDED.swap(0, Ordering::Relaxed),
@@ -467,7 +482,13 @@ pub fn take_pacing_text() -> String {
         phase(0),
         phase(1),
         phase(2),
-        phase(3)
+        phase(3),
+        window.parked_mean_us,
+        window.parked_max_us,
+        window.parked_frames,
+        window.gap_sd_us,
+        window.gap_max_us,
+        window.gaps_over
     )
 }
 
