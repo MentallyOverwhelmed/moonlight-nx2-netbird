@@ -253,3 +253,66 @@ fn mean_us(sum_ns: u64, count: u32) -> Option<u32> {
         .checked_div(u64::from(count))
         .map(|mean_ns| u32::try_from(mean_ns / 1000).unwrap_or(u32::MAX))
 }
+
+/// How long Smooth motion holds a frame that comes on time, past the stream's cadence: enough
+/// to absorb the arrival spread of a clean network, about 1.5 ms either way.
+pub const PACER_HOLD_NS: u64 = 1_500_000;
+/// The longest a frame is held, so a held frame never waits into the next refresh.
+pub const PACER_HOLD_MAX_NS: u64 = 3_000_000;
+/// The clock moves by an eighth of each frame's error, and its period by a 256th.
+const PACER_PHASE_SHIFT: u32 = 3;
+const PACER_RATE_SHIFT: u32 = 8;
+/// How far the period may follow the host from the stream's nominal rate, in 1/1024ths.
+const PACER_RATE_SPAN: u64 = 20;
+
+/// With VRR and Smooth motion, when to present each frame: a clock that ticks at the stream's
+/// cadence and follows the host's real rate, with frames shown `PACER_HOLD_NS` after their
+/// tick. A frame later than that is shown at once; one off by over half a frame, after a gap
+/// or a burst, sets the clock again.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pacer {
+    /// When the next frame is expected, 0 before the first.
+    tick_ns: u64,
+    period_ns: u64,
+    nominal_ns: u64,
+}
+
+impl Pacer {
+    pub fn new(period_ns: u64) -> Self {
+        Self {
+            tick_ns: 0,
+            period_ns,
+            nominal_ns: period_ns,
+        }
+    }
+
+    /// How long to hold a frame the loop has in hand at `now_ns`, at most half of
+    /// `refresh_ns`. The clock moves on to the next frame.
+    pub fn hold(&mut self, now_ns: u64, refresh_ns: u64) -> u64 {
+        let error = now_ns as i64 - self.tick_ns as i64;
+        if self.tick_ns == 0 || error.unsigned_abs() > self.period_ns / 2 {
+            self.restart(now_ns);
+            return 0;
+        }
+        let tick = self.tick_ns as i64 + (error >> PACER_PHASE_SHIFT);
+        let span = self.nominal_ns * PACER_RATE_SPAN / 1024;
+        let period = self.period_ns as i64 + (error >> PACER_RATE_SHIFT);
+        self.period_ns =
+            (period.max(0) as u64).clamp(self.nominal_ns - span, self.nominal_ns + span);
+        let due = tick as u64 + PACER_HOLD_NS;
+        self.tick_ns = tick as u64 + self.period_ns;
+        due.saturating_sub(now_ns)
+            .min(PACER_HOLD_MAX_NS)
+            .min(refresh_ns / 2)
+    }
+
+    /// Sets the clock on a frame shown at once at `now_ns`: the first, one after a gap, or
+    /// one a drain brought forward.
+    pub fn restart(&mut self, now_ns: u64) {
+        self.tick_ns = now_ns + self.period_ns;
+    }
+
+    pub fn period_ns(&self) -> u64 {
+        self.period_ns
+    }
+}

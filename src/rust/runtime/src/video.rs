@@ -17,7 +17,7 @@ use moonlight_nx2_core::{
     frame::{Frame, Layout, Matrix, Plane},
     media::Header,
     recovery::{self, Decision, Recovery},
-    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacing, Stages, Standing, StreamStats},
+    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacer, Pacing, Stages, Standing, StreamStats},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -324,6 +324,7 @@ pub struct Video<'a, B: Backend<N>, const N: usize = SURFACES> {
     late_turns: u32,
     backlog: Backlog,
     standing: Standing,
+    pacer: Pacer,
     last_present_ns: u64,
     /// When the oldest unit's frame was first seen finished, until it is taken.
     ready_ns: Option<u64>,
@@ -385,6 +386,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             late_turns: 0,
             backlog: Backlog::default(),
             standing: Standing::default(),
+            pacer: Pacer::new(1_000_000_000 / u64::from(config.fps.max(1))),
             last_present_ns: 0,
             ready_ns: None,
             frame_ns: 1_000_000_000 / u64::from(config.fps.max(1)),
@@ -1156,13 +1158,44 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 }
             }
         }
-        if self.backed_up(vrr) {
+        let backed_up = self.backed_up(vrr);
+        if backed_up {
             self.drain(renderer, audio, vrr)?;
         }
         if vrr && !self.pending && !self.hold_ended(interactive) {
             return Ok(false);
         }
+        if vrr && self.pending && stream_stats::pacer() {
+            self.pace(audio, backed_up || self.kept.is_some());
+        }
         self.present_pumping(renderer, interactive, audio)
+    }
+
+    /// Smooth motion: holds the frame about to be shown to the stream's cadence, pumping audio
+    /// and reading the socket meanwhile. A frame a drain brought forward, or one with another
+    /// kept behind it, is part of a queue and shown at once.
+    fn pace(&mut self, audio: &mut dyn Pump, queued: bool) {
+        let now_ns = platform::now_ns();
+        let hold_ns = match queued {
+            true => {
+                self.pacer.restart(now_ns);
+                0
+            }
+            false => {
+                let refresh_ns = stream_stats::frame_ns().unwrap_or(self.frame_ns);
+                self.pacer.hold(now_ns, refresh_ns)
+            }
+        };
+        stream_stats::held(hold_ns);
+        let until_ns = now_ns + hold_ns;
+        loop {
+            let left_ns = until_ns.saturating_sub(platform::now_ns());
+            if left_ns == 0 {
+                return;
+            }
+            platform::sleep_ns(left_ns.min(SLICE_NS));
+            pump(audio);
+        }
     }
 
     /// Whether the frame about to be shown is part of a backlog `Backlog` says to drain: it

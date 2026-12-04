@@ -403,6 +403,9 @@ static VBLANK_NS: AtomicU64 = AtomicU64::new(0);
 static READY_PHASES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static VRR: AtomicBool = AtomicBool::new(false);
 static PACER: AtomicBool = AtomicBool::new(false);
+static HOLDS: AtomicU32 = AtomicU32::new(0);
+static HOLD_SUM_US: AtomicU64 = AtomicU64::new(0);
+static HOLD_MAX_US: AtomicU32 = AtomicU32::new(0);
 
 /// An acquire that had to wait returns at a refresh: the reference for frame phases.
 const VBLANK_WAIT_NS: u64 = 500_000;
@@ -423,6 +426,14 @@ pub fn set_pacer(pacer: bool) {
 
 pub fn pacer() -> bool {
     PACER.load(Ordering::Relaxed)
+}
+
+/// A frame Smooth motion held before its present, 0 when shown at once.
+pub fn held(hold_ns: u64) {
+    let hold_us = u32::try_from(hold_ns / 1000).unwrap_or(u32::MAX);
+    HOLDS.fetch_add(1, Ordering::Relaxed);
+    HOLD_SUM_US.fetch_add(u64::from(hold_us), Ordering::Relaxed);
+    HOLD_MAX_US.fetch_max(hold_us, Ordering::Relaxed);
 }
 
 /// A finished frame left in the decoder for the next refresh, behind one waiting to be shown.
@@ -483,8 +494,10 @@ pub fn take_pacing_text() -> String {
     let max = LATE_GAP_MAX_MS.swap(0, Ordering::Relaxed);
     let phase = |quarter: usize| READY_PHASES[quarter].swap(0, Ordering::Relaxed);
     let window = latest().unwrap_or_default();
+    let holds = HOLDS.swap(0, Ordering::Relaxed);
+    let hold_sum_us = HOLD_SUM_US.swap(0, Ordering::Relaxed);
     format!(
-        "pacing vrr={} pacer={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={}",
+        "pacing vrr={} pacer={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={} hold mean/max us={}/{}",
         vrr(),
         pacer(),
         SHOWN_LATE.swap(0, Ordering::Relaxed),
@@ -501,7 +514,9 @@ pub fn take_pacing_text() -> String {
         window.parked_frames,
         window.gap_sd_us,
         window.gap_max_us,
-        window.gaps_over
+        window.gaps_over,
+        hold_sum_us.checked_div(u64::from(holds)).unwrap_or(0),
+        HOLD_MAX_US.swap(0, Ordering::Relaxed)
     )
 }
 
