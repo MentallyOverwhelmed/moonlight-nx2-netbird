@@ -230,7 +230,9 @@ fn copy_in(renderer: &mut Renderer, frame: &Frame<'_>, keep: bool) -> Result<Tak
 }
 
 fn pump(audio: &mut dyn Pump) {
-    audio.pump(platform::now_ns() / 1_000_000);
+    let now_ms = platform::now_ns() / 1_000_000;
+    audio.pump(now_ms);
+    audio.listen(now_ms);
 }
 
 /// Checks without waiting whether the oldest unit's frame has finished, noting when it was
@@ -257,6 +259,7 @@ struct Watch<'w, 'a, B: Backend<N>, const N: usize> {
 impl<B: Backend<N>, const N: usize> Pump for Watch<'_, '_, B, N> {
     fn pump(&mut self, now_ms: u64) {
         self.audio.pump(now_ms);
+        self.audio.listen(now_ms);
         if self.error.is_none()
             && let Err(error) = glance(self.decoder, self.ready_ns)
         {
@@ -1300,7 +1303,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// Waits for the renderer before the loop's own wait for it does, which lasts until the
     /// display takes the last frame, glancing at the decoder meanwhile so a frame that
     /// finishes then is seen finished then.
-    pub fn settle(&mut self, renderer: &mut Renderer) {
+    pub fn settle(&mut self, renderer: &mut Renderer, audio: &mut dyn Pump) {
         if self.closed || self.failure.is_some() {
             return;
         }
@@ -1308,7 +1311,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         let mut watch = Watch {
             decoder: &mut self.decoder,
             ready_ns: &mut self.ready_ns,
-            audio: &mut (),
+            audio,
             error: None,
         };
         let _ = renderer.settle_pumping(&mut watch);

@@ -6,7 +6,7 @@ use crate::{
     video::{self, Presentation, Video},
 };
 use moonlight_nx2_app::{
-    media::{self, InputSource, Media, PcmChannel, Progress, VideoChannel},
+    media::{self, InputSource, Media, PcmChannel, Progress, Pump, VideoChannel},
     policy::Observation,
     service::RuntimeEvent,
 };
@@ -125,8 +125,13 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
     }
 
     /// See `Video::settle`.
+    /// Waits for the renderer before the turn, reading the video socket meanwhile so packets
+    /// are stamped when they come.
     pub fn settle(&mut self, renderer: &mut Renderer) {
-        self.video.settle(renderer);
+        match self.media.as_mut() {
+            Some(media) => self.video.settle(renderer, &mut Listen(media)),
+            None => self.video.settle(renderer, &mut ()),
+        }
     }
 
     pub fn step(
@@ -238,5 +243,18 @@ impl<B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P: Pc
         {
             platform::log("media session: teardown retained; exit process");
         }
+    }
+}
+
+/// Reads the video socket between steps; no audio, since the step plays it.
+struct Listen<'m, 'a, S: Socket, D: Device, V: VideoChannel, P: PcmChannel>(
+    &'m mut Media<'a, S, D, V, P>,
+);
+
+impl<S: Socket, D: Device, V: VideoChannel, P: PcmChannel> Pump for Listen<'_, '_, S, D, V, P> {
+    fn pump(&mut self, _now_ms: u64) {}
+
+    fn listen(&mut self, now_ms: u64) {
+        self.0.listen_video(now_ms);
     }
 }

@@ -412,6 +412,12 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
     fn take_arrivals(&mut self) -> Option<ArrivalWindow> {
         Some(self.arrivals.take())
     }
+
+    fn listen_video(&mut self, now_ms: u64) {
+        if self.connected && !self.draining {
+            let _ = self.pump_video(now_ms);
+        }
+    }
 }
 
 pub struct DirectAudio<U: Datagram, O: OpusDecoder> {

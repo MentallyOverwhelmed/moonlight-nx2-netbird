@@ -451,7 +451,14 @@ impl Stream {
         ));
         let stages = crate::stream_stats::take_stages_text();
         match arrivals {
-            Some(arrivals) => log(&format!("stream: {stages} {}", arrivals.socket_text())),
+            Some(arrivals) => {
+                let queue_us =
+                    crate::stream_stats::latest().map_or(0, |stats| stats.receive_mean_us);
+                log(&format!(
+                    "stream: {stages} {} queue mean us={queue_us}",
+                    arrivals.socket_text()
+                ))
+            }
             None => log(&format!("stream: {stages}")),
         }
         if let Some(wake) = crate::stream_stats::take_wake_text() {

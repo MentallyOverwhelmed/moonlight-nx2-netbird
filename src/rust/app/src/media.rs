@@ -62,6 +62,9 @@ pub trait Pump {
     fn unit_ready(&mut self, _now_ms: u64) -> bool {
         false
     }
+
+    /// Reads the video socket so packets are stamped when they come; nothing is submitted.
+    fn listen(&mut self, _now_ms: u64) {}
 }
 
 /// No audio to keep playing.
@@ -195,6 +198,9 @@ pub trait VideoChannel {
     fn take_arrivals(&mut self) -> Option<crate::direct_media::ArrivalWindow> {
         None
     }
+    /// Reads what came without handing anything over, for a transport whose reads may run
+    /// between steps. Errors wait for the next `pump_video`.
+    fn listen_video(&mut self, _now_ms: u64) {}
 }
 
 /// Common PCM boundary: the helper's TCP channel, or audio decoded on the console.
@@ -812,6 +818,10 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         self.video.take_arrivals()
     }
 
+    pub fn listen_video(&mut self, now_ms: u64) {
+        self.video.listen_video(now_ms);
+    }
+
     /// Starts the bounded drain after the stop: keep stepping until `Progress.drained`, then
     /// `close` reports `Outcome::Drained`; past `DRAIN_TIMEOUT_MS` the step fails with
     /// `DrainTimeout` and `close` reports `Outcome::Aborted`.
@@ -1022,6 +1032,10 @@ impl<P: PcmChannel, D: Device, V: VideoChannel> PollPump<'_, P, D, V> {
 impl<P: PcmChannel, D: Device, V: VideoChannel> Pump for PollPump<'_, P, D, V> {
     fn pump(&mut self, now_ms: u64) {
         self.audio.pump(now_ms);
+    }
+
+    fn listen(&mut self, now_ms: u64) {
+        self.video.listen_video(now_ms);
     }
 
     fn unit_ready(&mut self, now_ms: u64) -> bool {
