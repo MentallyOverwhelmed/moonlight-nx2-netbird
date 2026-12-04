@@ -17,10 +17,11 @@ BUILDS = Path(os.environ.get("MOONLIGHT_BUILDS", "~/moonlight-builds")).expandus
 TARGET = "aarch64-unknown-none"
 RUST_COMMIT = "6efa357bff60d192688e02de0c78cae24a7f3a55"
 SDK = {
-    "ounce-sdk": "20261113",
-    "libounce": "db3f88a3",
-    "ouncevk": "791c34e",
-    "ouncehen": "9451c44",
+    "ounce-sdk": "20261127",
+    "libounce": "00c83479",
+    "ouncevk": "97d70925",
+    "kaihen": "605b6ba6",
+    "devkitA64": "r30",
 }
 SDK_FILES = (
     "libounce/switch2_rules",
@@ -32,10 +33,11 @@ SDK_FILES = (
     "libounce/lib/libounce_malloc.a",
     "portlibs/switch2/include/vulkan/vulkan.h",
     "portlibs/switch2/lib/libvulkan.a",
+    "portlibs/switch2/lib/libouncevk.a",
 )
 # The version file and kaiHEN header of the pinned SDK, then of the public
-# devkit (github.com/ouncebrew/ounce-devkit), where OunceHEN became kaiHEN.
-PINNED_SDK_FILES = ("ounce-sdk-version.txt", "portlibs/switch2/include/ouncehen.h")
+# devkit (github.com/ouncebrew/ounce-devkit).
+PINNED_SDK_FILES = ("ounce-sdk-version.txt", "portlibs/switch2/include/kaihen.h")
 DEVKIT_FILES = ("ounce-devkit-version.txt", "portlibs/switch2/include/kaihen.h")
 # The builds users and testers get, and the runtime features each one turns on.
 PRODUCTION = {

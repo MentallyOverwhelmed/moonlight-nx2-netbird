@@ -16,9 +16,9 @@ BUILDER = os.environ.get("MOONLIGHT_BUILDER_HOST", "arm64-builder")
 REMOTE_BUILDS = os.environ.get("MOONLIGHT_REMOTE_BUILDS", "~/moonlight-builds")
 FOUNDATION = "20261204T104828Z-8fa54b0-rust-foundation"
 TOOLCHAIN = "nightly-2026-02-09"
-SDK = "20261113-sdk/sdk"
-SDK_ARCHIVE = "ounce-sdk-20261113.tar.xz"
-SDK_SHA256 = "30d28d0909a0a60b4de87930d773ac9770530d70a1b9b3acd3b0491579368a9b"
+SDK = "20261127-sdk/sdk"
+SDK_ARCHIVE = "ounce-sdk-20261127.tar.xz"
+SDK_SHA256 = "9f38f2db3b6e47f6f6770b174240c38bad90538e0fabf30fb29ff607200666b8"
 BUILDER_IMAGE = "sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282"
 
 
@@ -147,6 +147,7 @@ def main():
 
     container_script = "\n".join([
         "set -eu",
+        "rm -rf /opt/devkitpro/devkitA64",
         f"tar -xJf /sdk/{SDK_ARCHIVE} -C /opt/devkitpro",
         "export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH",
         f"python3 -B /work/source/src/rust/build.py nro --directory /work/nro --rust-directory /work/rust {what} --nacp-version {shlex.quote(version)}",
