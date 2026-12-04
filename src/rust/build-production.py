@@ -14,7 +14,8 @@ from build import BUILDS, SDK_DIAGNOSTICS, TRIALS, digest, git, release_error, u
 APP = Path(__file__).resolve().parents[2]
 BUILDER = os.environ.get("MOONLIGHT_BUILDER_HOST", "arm64-builder")
 REMOTE_BUILDS = os.environ.get("MOONLIGHT_REMOTE_BUILDS", "~/moonlight-builds")
-FOUNDATION = "20261109T060400Z-ae67243-rust-foundation"
+FOUNDATION = "20261204T104828Z-8fa54b0-rust-foundation"
+TOOLCHAIN = "nightly-2026-02-09"
 SDK = "20261113-sdk/sdk"
 SDK_ARCHIVE = "ounce-sdk-20261113.tar.xz"
 SDK_SHA256 = "30d28d0909a0a60b4de87930d773ac9770530d70a1b9b3acd3b0491579368a9b"
@@ -130,15 +131,15 @@ def main():
         remote(setup, stdin=source)
 
     foundation = shlex.quote(str(foundation_root))
-    toolchain = shlex.quote(str(foundation_root / "rustup/toolchains/nightly-2026-02-09-aarch64-apple-darwin/bin"))
     cargo_home = shlex.quote(str(foundation_root / "cargo"))
     builder = shlex.quote(BUILDER)
     what = (f"--revision {revision} --branch {shlex.quote(branch)} "
             f"--diagnostic {diagnostic} --trials {args.trials}")
     remote(" ".join([
         "set -eu;",
-        f"export RUSTUP_HOME={foundation}/rustup CARGO_HOME={cargo_home} MOONLIGHT_BUILDER={builder} CARGO_NET_GIT_FETCH_WITH_CLI=true;",
-        f"export PATH={toolchain}:$PATH;",
+        f"export RUSTUP_HOME={foundation}/rustup CARGO_HOME={cargo_home} RUSTUP_TOOLCHAIN={TOOLCHAIN}",
+        f"MOONLIGHT_BUILDER={builder} CARGO_NET_GIT_FETCH_WITH_CLI=true;",
+        f"export PATH={cargo_home}/bin:$PATH;",
         f"/usr/bin/python3 -B {remote_dir}/source/src/rust/build.py rust",
         f"--directory {remote_dir}/rust --cargo-home {cargo_home} {what}",
         f"> {remote_dir}/rust-orchestrator.log 2>&1",
@@ -151,7 +152,7 @@ def main():
         f"python3 -B /work/source/src/rust/build.py nro --directory /work/nro --rust-directory /work/rust {what} --nacp-version {shlex.quote(version)}",
     ])
     remote(" ".join([
-        "/usr/local/bin/docker run --rm --network=none",
+        "docker run --rm --network=none",
         f"-e MOONLIGHT_BUILDER={builder}",
         f"-v {remote_dir}:/work -v {shlex.quote(str(sdk))}:/sdk:ro",
         shlex.quote(BUILDER_IMAGE),
