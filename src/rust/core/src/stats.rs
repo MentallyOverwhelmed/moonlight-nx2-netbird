@@ -203,6 +203,51 @@ impl Backlog {
     }
 }
 
+/// The newest unit's weight in `Standing`'s share: one in this many.
+pub const STANDING_WEIGHT: u32 = 4;
+/// Presents after a drain before the next may come: time for the share to show whether the
+/// queue came back, and far enough apart that two drops never read as one jump.
+pub const STANDING_REST: u32 = 12;
+const SHARE_ONE: u32 = 1 << 10;
+
+/// With VRR, whether the decoder keeps a finished frame waiting: the share of recent units that
+/// went in while the frame of the one before had already finished and not been taken. The
+/// display takes frames no faster than its refresh, so with the stream at that rate the queue
+/// comes back whenever the host runs a little fast. It is worked off a frame at a time as soon
+/// as it stands, before turns that wait for the display and turns that don't mix.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Standing {
+    share: u32,
+    rest: u32,
+}
+
+impl Standing {
+    /// One unit into the decoder, `parked` when a finished frame waited in it.
+    pub fn unit(&mut self, parked: bool) {
+        self.share -= self.share / STANDING_WEIGHT;
+        if parked {
+            self.share += SHARE_ONE / STANDING_WEIGHT;
+        }
+    }
+
+    /// One frame about to be presented, `behind` when another unit waits after it. True when
+    /// most recent units found a finished frame waiting, never within `STANDING_REST`
+    /// presents of the last time.
+    pub fn presented(&mut self, behind: bool) -> bool {
+        self.rest = self.rest.saturating_sub(1);
+        if self.rest > 0 || !behind || self.share < SHARE_ONE / 2 {
+            return false;
+        }
+        self.rest = STANDING_REST;
+        true
+    }
+
+    /// A frame was dropped: the queue is one shorter, so the count starts again.
+    pub fn drained(&mut self) {
+        self.share = 0;
+    }
+}
+
 fn mean_us(sum_ns: u64, count: u32) -> Option<u32> {
     sum_ns
         .checked_div(u64::from(count))

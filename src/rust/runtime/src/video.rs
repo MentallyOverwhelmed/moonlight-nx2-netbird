@@ -17,7 +17,7 @@ use moonlight_nx2_core::{
     frame::{Frame, Layout, Matrix, Plane},
     media::Header,
     recovery::{self, Decision, Recovery},
-    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacing, Stages, StreamStats},
+    stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacing, Stages, Standing, StreamStats},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,6 +318,7 @@ pub struct Video<'a, B: Backend<N>, const N: usize = SURFACES> {
     /// Presents in a row that found a frame waiting and the decoder full.
     late_turns: u32,
     backlog: Backlog,
+    standing: Standing,
     last_present_ns: u64,
     /// When the oldest unit's frame was first seen finished, until it is taken.
     ready_ns: Option<u64>,
@@ -378,6 +379,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             queue: DecoderQueue::default(),
             late_turns: 0,
             backlog: Backlog::default(),
+            standing: Standing::default(),
             last_present_ns: 0,
             ready_ns: None,
             frame_ns: 1_000_000_000 / u64::from(config.fps.max(1)),
@@ -508,6 +510,10 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 });
                 self.stats.accepted_units += 1;
                 self.stats.accepted_bytes += bytes.len() as u64;
+                if stream_stats::vrr() {
+                    let parked = self.ready_ns.is_some() && self.decoder.pending_units() >= 2;
+                    self.standing.unit(parked);
+                }
                 stream_stats::in_flight(self.decoder.pending_units());
                 Ok(())
             }
@@ -1112,7 +1118,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// skipped.
     /// With VRR the display refreshes on a present, so a frame is presented once it is ready
     /// and a turn without one presents nothing, up to `HOLD_NS`: a late frame then delays one
-    /// refresh instead of repeating the previous picture for a whole one.
+    /// refresh instead of repeating the previous picture for a whole one. Units that keep
+    /// finding a finished frame waiting in the decoder are the backlog there.
     pub fn present(
         &mut self,
         renderer: &mut Renderer,
@@ -1124,7 +1131,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         let waiting = self.pending;
         if !self.pending {
             if vrr && self.kept.is_none() {
-                self.await_frame(audio)?;
+                self.await_frame(audio, ARRIVAL_WAIT_NS)?;
             }
             self.take(renderer, audio, false)?;
         }
@@ -1144,8 +1151,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 }
             }
         }
-        if self.backed_up() {
-            self.drain(renderer, audio)?;
+        if self.backed_up(vrr) {
+            self.drain(renderer, audio, vrr)?;
         }
         if vrr && !self.pending && !self.hold_ended(interactive) {
             return Ok(false);
@@ -1157,7 +1164,14 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// waited over a refresh and another unit waits behind it. That unit need not have
     /// finished: the drain waits for it within the turn's share, so the last refresh of lag a
     /// burst leaves is worked off too.
-    fn backed_up(&mut self) -> bool {
+    /// With VRR a turn waits for its frame instead of for the refresh, so a frame that waited
+    /// a refresh is the normal case at the display's rate. There `Standing` says when units
+    /// keep finding a finished frame waiting in the decoder.
+    fn backed_up(&mut self, vrr: bool) -> bool {
+        if vrr {
+            let behind = self.kept.is_some() || self.decoder.pending_units() != 0;
+            return self.pending && self.standing.presented(behind);
+        }
         let Some(refresh_ns) = stream_stats::frame_ns() else {
             return false;
         };
@@ -1172,12 +1186,22 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
 
     /// Shows the next finished frame in place of the one queued before it, up to
     /// `DRAIN_FRAMES`, waiting for it up to what is left of the turn's share. A deeper backlog
-    /// takes further drains, `BACKLOG_REST` refreshes apart.
-    fn drain(&mut self, renderer: &mut Renderer, audio: &mut dyn Pump) -> Result<(), Error> {
+    /// takes further drains, `BACKLOG_REST` refreshes apart. With VRR, where a turn has no
+    /// share to wait in, it waits up to the same share of a refresh.
+    fn drain(
+        &mut self,
+        renderer: &mut Renderer,
+        audio: &mut dyn Pump,
+        vrr: bool,
+    ) -> Result<(), Error> {
         let waited_ns = self.pending_timing.map_or(0, |timing| timing.waited_ns());
+        let share_ns = stream_stats::frame_ns().unwrap_or(HOLD_NS) * WAKE_SHARE / 100;
         let mut frames = 0;
         while frames < DRAIN_FRAMES && (self.kept.is_some() || self.decoder.pending_units() != 0) {
             self.turns.resume();
+            if vrr && self.kept.is_none() {
+                self.await_frame(audio, share_ns)?;
+            }
             if !self.take(renderer, audio, false)? {
                 break;
             }
@@ -1185,8 +1209,9 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         }
         self.late_turns = 0;
         if frames != 0 {
+            self.standing.drained();
             platform::log(&format!(
-                "video: drained queue frames={frames} wait_ms={}.{}",
+                "video: drained queue frames={frames} wait_ms={}.{} vrr={vrr}",
                 waited_ns / 1_000_000,
                 waited_ns / 100_000 % 10
             ));
@@ -1202,10 +1227,10 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         since >= HOLD_NS || (interactive && since >= refresh)
     }
 
-    /// Waits up to `ARRIVAL_WAIT_NS` for the decoder to finish a frame, pumping audio, or
-    /// sleeps that long in slices while it holds no unit.
-    fn await_frame(&mut self, audio: &mut dyn Pump) -> Result<(), Error> {
-        let deadline_ns = platform::now_ns() + ARRIVAL_WAIT_NS;
+    /// Waits up to `wait_ns` for the decoder to finish a frame, pumping audio, or sleeps that
+    /// long in slices while it holds no unit.
+    fn await_frame(&mut self, audio: &mut dyn Pump, wait_ns: u64) -> Result<(), Error> {
+        let deadline_ns = platform::now_ns() + wait_ns;
         loop {
             let left_ns = deadline_ns.saturating_sub(platform::now_ns());
             let slice_ns = left_ns.clamp(1, SLICE_NS);
