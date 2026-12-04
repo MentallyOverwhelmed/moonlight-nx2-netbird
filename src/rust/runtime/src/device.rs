@@ -12,6 +12,7 @@ unsafe extern "C" {
     fn moonlightPlatformLogLongestWriteUs() -> u64;
     fn moonlightPlatformFinish() -> bool;
     fn moonlightPlatformAbort() -> !;
+    fn moonlightPlatformThreadProbe(probe: *mut ThreadProbe);
     fn moonlightAllocate(bytes: usize, alignment: usize) -> *mut c_void;
     fn moonlightFree(memory: *mut c_void);
 }
@@ -44,6 +45,42 @@ pub(super) fn log_longest_write_us() -> u64 {
     unsafe { moonlightPlatformLogLongestWriteUs() }
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct ThreadProbe {
+    core_mask: u64,
+    priority_mask: u64,
+    main_core: i32,
+    main_priority: i32,
+    main_ideal_core: i32,
+    log_core: i32,
+    log_priority: i32,
+    log_ideal_core: i32,
+    main_affinity: u64,
+    log_affinity: u64,
+}
+
+const _: () = assert!(size_of::<ThreadProbe>() == 56);
+
+/// Whether a second core is open to the process, and where the main and log threads run.
+fn log_threads() {
+    let mut probe = ThreadProbe::default();
+    unsafe { moonlightPlatformThreadProbe(&mut probe) };
+    log(&alloc::format!(
+        "threads: process cores={:#x} priorities={:#x} main core={} ideal={} affinity={:#x} priority={:#x} log core={} ideal={} affinity={:#x} priority={:#x}",
+        probe.core_mask,
+        probe.priority_mask,
+        probe.main_core,
+        probe.main_ideal_core,
+        probe.main_affinity,
+        probe.main_priority,
+        probe.log_core,
+        probe.log_ideal_core,
+        probe.log_affinity,
+        probe.log_priority
+    ));
+}
+
 #[unsafe(export_name = "moonlightRustMain")]
 pub extern "C" fn main() -> i32 {
     if !unsafe { moonlightPlatformStart() } {
@@ -55,6 +92,7 @@ pub extern "C" fn main() -> i32 {
         Some(revision) => revision,
         None => "unknown",
     });
+    log_threads();
     let passed = crate::native_frontend::run();
     log(if passed {
         "runtime: result PASS"

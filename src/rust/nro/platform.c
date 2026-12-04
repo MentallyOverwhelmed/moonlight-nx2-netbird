@@ -46,6 +46,7 @@ static struct {
     uint64_t tail;
     uint64_t dropped;
     uint64_t longest_write_ns;
+    int32_t core;
     char bytes[LOG_QUEUE_BYTES];
 } logs;
 static char log_stack[LOG_STACK_BYTES] __attribute__((aligned(0x1000)));
@@ -702,6 +703,7 @@ static void log_writer(void *argument)
     (void)argument;
     mutexLock(&logs.lock);
     while (!logs.stopping || logs.tail != logs.head) {
+        logs.core = (int32_t)svcGetCurrentProcessorNumber();
         if (logs.tail == logs.head) {
             condvarWait(&logs.queued, &logs.lock);
             continue;
@@ -716,6 +718,7 @@ static void log_start(void)
     mutexInit(&logs.lock);
     condvarInit(&logs.queued);
     condvarInit(&logs.written);
+    logs.core = -1;
     logs.running = R_SUCCEEDED(threadCreate(&logs.thread, log_writer, NULL, log_stack,
                                             LOG_STACK_BYTES, LOG_PRIORITY, -2)) &&
                    R_SUCCEEDED(threadStart(&logs.thread));
@@ -767,6 +770,46 @@ uint64_t moonlightPlatformLogLongestWriteUs(void)
     logs.longest_write_ns = 0;
     mutexUnlock(&logs.lock);
     return longest / 1000;
+}
+
+typedef struct {
+    uint64_t core_mask;
+    uint64_t priority_mask;
+    int32_t main_core;
+    int32_t main_priority;
+    int32_t main_ideal_core;
+    int32_t log_core;
+    int32_t log_priority;
+    int32_t log_ideal_core;
+    uint64_t main_affinity;
+    uint64_t log_affinity;
+} MoonlightThreadProbe;
+
+_Static_assert(sizeof(MoonlightThreadProbe) == 56, "thread probe ABI");
+
+/* The cores and priorities the process may use, and where the main and log threads run. A
+   value the kernel would not give stays -1 or 0. */
+void moonlightPlatformThreadProbe(MoonlightThreadProbe *probe)
+{
+    *probe = (MoonlightThreadProbe){
+        .main_priority = -1,
+        .main_ideal_core = -1,
+        .log_core = -1,
+        .log_priority = -1,
+        .log_ideal_core = -1,
+    };
+    svcGetInfo(&probe->core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&probe->priority_mask, InfoType_PriorityMask, CUR_PROCESS_HANDLE, 0);
+    probe->main_core = (int32_t)svcGetCurrentProcessorNumber();
+    svcGetThreadPriority(&probe->main_priority, CUR_THREAD_HANDLE);
+    svcGetThreadCoreMask(&probe->main_ideal_core, &probe->main_affinity, CUR_THREAD_HANDLE);
+    if (!logs.running)
+        return;
+    mutexLock(&logs.lock);
+    probe->log_core = logs.core;
+    mutexUnlock(&logs.lock);
+    svcGetThreadPriority(&probe->log_priority, logs.thread.handle);
+    svcGetThreadCoreMask(&probe->log_ideal_core, &probe->log_affinity, logs.thread.handle);
 }
 
 bool moonlightPlatformFinish(void)
