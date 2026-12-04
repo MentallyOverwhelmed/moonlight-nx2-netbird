@@ -16,7 +16,8 @@ variables:
   OUT: /tmp/moonlight-ci
 
 default:
-  image: docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+  # ci/builder.Dockerfile, in a private project that lets this one pull it.
+  image: registry.gitlab.com/azkali/moonlight-nx2-builder:r30-20261204@sha256:0b7a5ded36b28ffd7935993c3a1e96d74f706d410e53078340b8cb5dc14d4b25
   tags:
     - saas-linux-small-amd64
   cache:

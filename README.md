@@ -56,7 +56,16 @@ The `url` line lets Cargo fetch its git dependencies without a GitHub ssh key.
 `cargo clippy` (host and device) and runs the workspace tests on every push to `main` and
 every merge request. GitLab's runners cannot reach pkg.devkitpro.org, so the jobs run in a
 builder image made from `ci/builder.Dockerfile`, which adds the pinned devkitA64 to
-devkitPro's image; the jobs then install only the [ounce] packages. Downloaded packages are
+devkitPro's image; the jobs then install only the [ounce] packages. The image lives in the
+registry of a private project, `moonlight-nx2-builder`, whose job token allowlist lets this
+project's pipelines pull it. When devkitPro's pins in `SDK_PACKAGES` change, rebuild it
+where pkg.devkitpro.org is reachable, push it under a new tag and put its digest in
+`.gitlab-ci.yml`:
+
+```sh
+docker build -f ci/builder.Dockerfile -t registry.gitlab.com/azkali/moonlight-nx2-builder:r30-YYYYMMDD .
+docker push registry.gitlab.com/azkali/moonlight-nx2-builder:r30-YYYYMMDD
+``` Downloaded packages are
 kept in the CI cache. Scheduled pipelines build against the newest [ounce] packages, so a
 release that breaks the app fails a pipeline. With `DEVKIT_NEWER_ONLY=1` a schedule builds
 only when one of them is newer than its pin.
