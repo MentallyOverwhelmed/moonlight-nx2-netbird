@@ -4,6 +4,7 @@ extern crate alloc;
 
 use crate::{
     audio_device::Audout,
+    audio_thread::{AudioThread, SdkLock},
     client::Client,
     device::log,
     frontend_media::{self, Tick},
@@ -108,6 +109,9 @@ struct Running {
     silent: bool,
     link: Cell<LinkStats>,
     size: (u32, u32, u32),
+    /// The stream's audio when it plays on its own thread; otherwise the session plays it.
+    audio: Option<AudioThread>,
+    audio_failed: bool,
 }
 
 impl Running {
@@ -115,8 +119,25 @@ impl Running {
         (self.session.video_stats(), self.session.video_recovery())
     }
 
-    fn audio_stats(&self) -> Option<audio::Stats> {
-        self.session.audio_stats()
+    fn audio_stats(&mut self) -> Option<audio::Stats> {
+        match self.audio.as_mut() {
+            Some(thread) => Some(thread.take_report().audio),
+            None => self.session.audio_stats(),
+        }
+    }
+
+    /// Fails the stream once if its audio thread failed, as a failed media step does.
+    fn check_audio<F: Files + Clone>(&mut self, client: &mut Client<F>) {
+        let failure = self.audio.as_ref().and_then(AudioThread::failure);
+        if let Some(failure) = failure
+            && !self.audio_failed
+        {
+            self.audio_failed = true;
+            log(&format!("media: audio failed {failure:?}"));
+            if !self.draining {
+                client.observe(self.epoch, Observation::Failed);
+            }
+        }
     }
 
     /// What the console can measure for the bitrate and frame-rate policies: frames the
@@ -295,7 +316,16 @@ impl Stream {
         let input = control.0.clone();
         let events = ControlEvents::new(control);
         match direct_media::open(&mut connector, stream, events, decoder, audio, now_ms) {
-            Ok(media) => Ok(Running {
+            Ok(mut media) => Ok(Running {
+                audio: match AudioThread::start(SdkLock::default(), || media.take_pcm()) {
+                    Ok(thread) => thread,
+                    Err(closed) => {
+                        log("audio: thread did not start; audio off");
+                        self.reclaim_audio(closed);
+                        None
+                    }
+                },
+                audio_failed: false,
                 session: Box::new(Session::new(video, media)),
                 input,
                 buffers,
@@ -322,8 +352,18 @@ impl Stream {
 
     /// Takes the audio device back; false when anything stays owned by the device.
     fn reclaim(&mut self, closed: Closed<Audout>) -> bool {
-        self.audio = closed.audio;
+        self.audio = closed.audio.or(self.audio.take());
         !closed.retained
+    }
+
+    /// Takes the device back from the audio thread. One the device may still hold retires
+    /// the process, as a retained media close does.
+    fn reclaim_audio(&mut self, closed: Closed<Audout>) {
+        if closed.retained {
+            log("audio: the device kept its output; retiring the process");
+            crate::sdk::retire_process();
+        }
+        self.reclaim(closed);
     }
 
     /// Drains an open stream; with nothing open, the close completes at once.
@@ -386,6 +426,7 @@ impl Stream {
         };
         frontend_media::send_input(&running.input, client, input, running.epoch, now_ms);
         let result = frontend_media::step(&mut running.session, client, renderer, tick);
+        running.check_audio(client);
         let presented = result.is_ok();
         if let Ok(step) = &result
             && step.progress.video_records + step.progress.pcm_records > 0
@@ -526,6 +567,9 @@ impl Stream {
         let Some(mut running) = self.running.take() else {
             return;
         };
+        if let Some(audio) = running.audio.take() {
+            self.reclaim_audio(audio.stop());
+        }
         renderer.release_held();
         if let Err(error) = renderer.forget_imports() {
             log(&format!("stream: renderer kept its imports {error:?}"));

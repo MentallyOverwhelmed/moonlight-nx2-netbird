@@ -812,6 +812,73 @@ void moonlightPlatformThreadProbe(MoonlightThreadProbe *probe)
     svcGetThreadCoreMask(&probe->log_ideal_core, &probe->log_affinity, logs.thread.handle);
 }
 
+/* One stream's audio plays on its own thread, whose body Rust gives. */
+#define AUDIO_STACK_BYTES 0x10000
+static struct {
+    Thread thread;
+    void (*entry)(void *);
+    void *argument;
+    bool created;
+    bool started;
+} audio_thread;
+static char audio_stack[AUDIO_STACK_BYTES] __attribute__((aligned(0x1000)));
+
+static void audio_main(void *unused)
+{
+    (void)unused;
+    audio_thread.entry(audio_thread.argument);
+}
+
+/* Made stopped, one priority above the main thread when the process may use it, so it
+   preempts the frame loop on a shared core, and on another core when the process has one. */
+bool moonlightAudioThreadCreate(void (*entry)(void *), void *argument, int32_t *priority, int32_t *core)
+{
+    if (audio_thread.created)
+        return false;
+    s32 main_priority = 0x2C;
+    uint64_t priorities = 0, cores = 0;
+    svcGetThreadPriority(&main_priority, CUR_THREAD_HANDLE);
+    svcGetInfo(&priorities, InfoType_PriorityMask, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    bool above = main_priority > 0 && (priorities >> (main_priority - 1) & 1);
+    *priority = above ? main_priority - 1 : main_priority;
+    *core = -2;
+    int32_t main_core = (int32_t)svcGetCurrentProcessorNumber();
+    for (int32_t candidate = 0; candidate < 64 && *core == -2; candidate++) {
+        if ((cores >> candidate & 1) && candidate != main_core)
+            *core = candidate;
+    }
+    audio_thread.entry = entry;
+    audio_thread.argument = argument;
+    Result rc = threadCreate(&audio_thread.thread, audio_main, NULL, audio_stack, AUDIO_STACK_BYTES,
+                             *priority, *core);
+    if (R_FAILED(rc) && *core != -2) {
+        *core = -2;
+        rc = threadCreate(&audio_thread.thread, audio_main, NULL, audio_stack, AUDIO_STACK_BYTES,
+                          *priority, *core);
+    }
+    audio_thread.created = R_SUCCEEDED(rc);
+    return audio_thread.created;
+}
+
+bool moonlightAudioThreadStart(void)
+{
+    audio_thread.started = audio_thread.created && R_SUCCEEDED(threadStart(&audio_thread.thread));
+    return audio_thread.started;
+}
+
+/* Waits for a started thread to return, then frees it; an unstarted one is only freed. */
+void moonlightAudioThreadJoin(void)
+{
+    if (!audio_thread.created)
+        return;
+    if (audio_thread.started)
+        threadWaitForExit(&audio_thread.thread);
+    threadClose(&audio_thread.thread);
+    audio_thread.created = false;
+    audio_thread.started = false;
+}
+
 bool moonlightPlatformFinish(void)
 {
     if (!report)
