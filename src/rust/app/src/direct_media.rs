@@ -141,22 +141,24 @@ impl ArrivalWindow {
         )
     }
 
-    /// The `stream: host` line. Processing is what Sunshine reports per frame, in ms;
-    /// arrival is taken when a pump reads the packet, so the main loop's read time is in its
-    /// spread too.
+    /// The `stream: host` line, in us. `after_processing` is arrival minus capture minus
+    /// Sunshine's processing time: its send pacing and the network, plus the pump's read time
+    /// as arrival is stamped when a pump reads the packet.
     pub fn host_text(&self) -> String {
         let host = &self.host;
-        let tenths = |value: u64| format!("{}.{}", value / 10, value % 10);
         format!(
-            "stream: host frames={} processing mean/max ms={}/{} untimed={} \
-             arrival_vs_capture sd/range us={}/{} same_timestamp={}",
+            "stream: host frames={} reencoded={} capture_gap mean/sd={}/{} \
+             processing mean/sd/max={}/{}/{} arrival sd/range={}/{} after_processing sd={} us",
             host.frames,
-            tenths(host.processing_mean()),
-            tenths(u64::from(host.processing_max)),
-            host.frames - host.timed,
-            host.offset_sd_us(),
-            host.offset_range_us(),
-            host.same_timestamp
+            host.reencoded,
+            host.capture_gap.mean(),
+            host.capture_gap.sd(),
+            host.processing.mean(),
+            host.processing.sd(),
+            host.processing.max(),
+            host.arrival.sd(),
+            host.arrival.range(),
+            host.after_processing.sd()
         )
     }
 

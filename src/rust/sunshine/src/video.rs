@@ -121,70 +121,99 @@ pub struct Stats {
     pub idr_requests: u64,
 }
 
-/// What Sunshine said about the frames completed in a window: its processing time from the
-/// frame header, and how each frame's arrival moved against its 90 kHz capture timestamp.
-/// The offset's absolute value is meaningless, as the two clocks differ; only its spread is
-/// kept, relative to the window's first frame.
+/// Count, spread and extremes of a window of values, kept relative to the first so that a
+/// large constant offset between two clocks costs no precision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HostWindow {
-    pub frames: u32,
-    /// Frames whose header carried a processing time; Sunshine sends 0 when it has none.
-    pub timed: u32,
-    processing_sum: u64,
-    /// Tenths of a ms.
-    pub processing_max: u16,
-    /// Frames with the same RTP timestamp as the one before.
-    pub same_timestamp: u32,
-    base_us: i64,
-    offset_sum: i64,
-    offset_squares: u64,
-    offset_min: i64,
-    offset_max: i64,
+pub struct Spread {
+    pub count: u32,
+    base: i64,
+    sum: i64,
+    squares: u64,
+    min: i64,
+    max: i64,
 }
 
-impl HostWindow {
-    fn frame(&mut self, processing: u16, received_us: u64, pts_us: u64, repeated: bool) {
-        let offset = received_us as i64 - pts_us as i64;
-        if self.frames == 0 {
-            self.base_us = offset;
+impl Spread {
+    fn add(&mut self, value: i64) {
+        if self.count == 0 {
+            self.base = value;
         }
-        let offset = offset - self.base_us;
-        self.frames = self.frames.saturating_add(1);
-        self.same_timestamp += u32::from(repeated);
-        if processing != 0 {
-            self.timed += 1;
-            self.processing_sum += u64::from(processing);
-            self.processing_max = self.processing_max.max(processing);
-        }
-        self.offset_sum += offset;
-        self.offset_squares = self
-            .offset_squares
-            .saturating_add(offset.unsigned_abs().saturating_mul(offset.unsigned_abs()));
-        self.offset_min = self.offset_min.min(offset);
-        self.offset_max = self.offset_max.max(offset);
+        let value = value - self.base;
+        self.count = self.count.saturating_add(1);
+        self.sum += value;
+        self.squares = self
+            .squares
+            .saturating_add(value.unsigned_abs().saturating_mul(value.unsigned_abs()));
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
     }
 
-    /// Mean processing time in tenths of a ms, over the frames that carried one.
-    pub fn processing_mean(&self) -> u64 {
-        self.processing_sum
-            .checked_div(u64::from(self.timed))
-            .unwrap_or(0)
+    /// 0 without values.
+    pub fn mean(&self) -> i64 {
+        self.sum
+            .checked_div(i64::from(self.count))
+            .map_or(0, |mean| self.base + mean)
     }
 
-    /// The spread of arrival minus capture timestamp, 0 without frames.
-    pub fn offset_sd_us(&self) -> u64 {
-        let frames = i64::from(self.frames);
-        let Some(mean) = self.offset_sum.checked_div(frames) else {
+    /// 0 without values.
+    pub fn sd(&self) -> u64 {
+        let count = i64::from(self.count);
+        let Some(mean) = self.sum.checked_div(count) else {
             return 0;
         };
-        (self.offset_squares / frames as u64)
+        (self.squares / count as u64)
             .saturating_sub(mean.unsigned_abs() * mean.unsigned_abs())
             .isqrt()
     }
 
-    /// Largest minus smallest offset in the window.
-    pub fn offset_range_us(&self) -> u64 {
-        self.offset_max.abs_diff(self.offset_min)
+    pub fn max(&self) -> i64 {
+        if self.count == 0 {
+            0
+        } else {
+            self.base + self.max
+        }
+    }
+
+    pub fn range(&self) -> u64 {
+        self.max.abs_diff(self.min)
+    }
+}
+
+/// What Sunshine said about the frames completed in a window, in microseconds. Its header
+/// gives the time from capture to packetizing in 0.1 ms steps (rounded), or 0 for a frame it
+/// encoded again without a new capture; the RTP timestamp is the capture time in 90 kHz
+/// ticks (11.1 us), or the rate control's slot for such a repeat. Arrival minus capture has
+/// an unknown constant offset between the two clocks, so only its spread means anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostWindow {
+    pub frames: u32,
+    /// Frames with processing 0: Sunshine re-encoded its last image when no capture came.
+    pub reencoded: u32,
+    /// Capture to packetizing.
+    pub processing: Spread,
+    /// Between consecutive captured frames' timestamps.
+    pub capture_gap: Spread,
+    /// Arrival minus capture timestamp, every frame.
+    pub arrival: Spread,
+    /// Arrival minus capture minus processing: send pacing, network and the client's read.
+    pub after_processing: Spread,
+}
+
+impl HostWindow {
+    fn frame(&mut self, processing: u16, received_us: u64, pts_us: u64, gap_us: Option<u64>) {
+        self.frames = self.frames.saturating_add(1);
+        let arrival = received_us as i64 - pts_us as i64;
+        self.arrival.add(arrival);
+        if processing == 0 {
+            self.reencoded += 1;
+            return;
+        }
+        let processing = i64::from(processing) * 100;
+        self.processing.add(processing);
+        self.after_processing.add(arrival - processing);
+        if let Some(gap_us) = gap_us {
+            self.capture_gap.add(gap_us as i64);
+        }
     }
 }
 
@@ -825,7 +854,8 @@ struct Depacketizer {
     last_payload_length: u16,
     host_latency: u16,
     timestamp: u32,
-    last_timestamp: Option<u32>,
+    /// The last captured frame's timestamp, for the gap to the next.
+    last_capture_us: Option<u64>,
     host: HostWindow,
 }
 
@@ -841,7 +871,7 @@ impl Depacketizer {
             last_payload_length: 0,
             host_latency: 0,
             timestamp: 0,
-            last_timestamp: None,
+            last_capture_us: None,
             host: HostWindow::default(),
         }
     }
@@ -1025,10 +1055,15 @@ impl Depacketizer {
                 }
             }
             self.waiting_for_idr = false;
-            let repeated = self.last_timestamp == Some(self.timestamp);
-            self.last_timestamp = Some(self.timestamp);
+            let mut gap_us = None;
+            if self.host_latency != 0 {
+                gap_us = self
+                    .last_capture_us
+                    .map(|last| meta.pts_us.saturating_sub(last));
+                self.last_capture_us = Some(meta.pts_us);
+            }
             self.host
-                .frame(self.host_latency, now_us, meta.pts_us, repeated);
+                .frame(self.host_latency, now_us, meta.pts_us, gap_us);
             stats.frames += 1;
             stats.keyframes += u64::from(self.keyframe);
         }
