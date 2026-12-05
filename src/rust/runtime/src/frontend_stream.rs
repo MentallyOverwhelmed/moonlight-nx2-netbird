@@ -20,7 +20,7 @@ use core::cell::Cell;
 use moonlight_nx2_app::{
     audio_thread::Report,
     clocks::Signals,
-    direct_media::{self, ControlEvents, DirectAudio, DirectVideo},
+    direct_media::{self, ControlEvents, DirectAudio},
     direct_stream::Outbox,
     media::Closed,
     policy::{Epoch, Observation, Telemetry},
@@ -53,7 +53,7 @@ type DirectSession = Session<
     Decoder,
     NetSocket,
     Audout,
-    DirectVideo<UdpSocket, ControlEvents<Control>>,
+    crate::video_thread::VideoPath,
     SURFACES,
     DirectAudio<UdpSocket, HwOpus>,
 >;
@@ -322,7 +322,19 @@ impl Stream {
         let mut connector = PeerConnector::new(stream.host);
         let input = control.0.clone();
         let events = ControlEvents::new(control);
-        match direct_media::open(&mut connector, stream, events, decoder, audio, now_ms) {
+        let receive = crate::video_thread::wanted();
+        let opened = direct_media::open_with(
+            &mut connector,
+            stream,
+            events,
+            decoder,
+            audio,
+            now_ms,
+            |direct| {
+                crate::video_thread::VideoPath::start(direct, receive, direct_media::FRAME_BYTES)
+            },
+        );
+        match opened {
             Ok(mut media) => Ok(Running {
                 audio: match AudioThread::start(SdkLock::default(), || media.take_pcm()) {
                     Ok(thread) => thread,
@@ -564,6 +576,20 @@ impl Stream {
             if let Some(arrivals) = arrivals {
                 log(&arrivals.host_text());
             }
+        }
+        if let Some(receive) = running
+            .session
+            .video_channel()
+            .and_then(crate::video_thread::VideoPath::take_report)
+        {
+            log(&format!(
+                "stream: receive thread wakes={} readable={} ring_full={} turn_us={} core={}",
+                receive.wakes,
+                receive.readable,
+                receive.ring_full,
+                receive.longest_turn_us,
+                crate::video_thread::core().map_or(-1, i64::from)
+            ));
         }
         let (hid_updates, unseen) = crate::hid::take_pad_watch();
         log(&format!(

@@ -989,6 +989,95 @@ int32_t moonlightAudioThreadCore(void)
     return __atomic_load_n(&audio_thread.core, __ATOMIC_RELAXED);
 }
 
+/* One stream's video is received on its own thread, whose body Rust gives. */
+#define VIDEO_STACK_BYTES 0x10000
+static struct {
+    Thread thread;
+    void (*entry)(void *);
+    void *argument;
+    bool created;
+    bool started;
+    int32_t core;
+} video_thread;
+static char video_stack[VIDEO_STACK_BYTES] __attribute__((aligned(0x1000)));
+
+static void video_main(void *unused)
+{
+    (void)unused;
+    __atomic_store_n(&video_thread.core, (int32_t)svcGetCurrentProcessorNumber(), __ATOMIC_RELAXED);
+    video_thread.entry(video_thread.argument);
+}
+
+/* Made stopped at the audio thread's priority, one above the main thread when the process
+   may use it, on the highest allowed core that is neither the main thread's nor the audio
+   thread's, else on another than the main thread's. */
+bool moonlightVideoThreadCreate(void (*entry)(void *), void *argument, int32_t *priority, int32_t *core)
+{
+    if (video_thread.created)
+        return false;
+    s32 main_priority = 0x2C;
+    uint64_t priorities = 0, cores = 0;
+    svcGetThreadPriority(&main_priority, CUR_THREAD_HANDLE);
+    svcGetInfo(&priorities, InfoType_PriorityMask, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    bool above = main_priority > 0 && (priorities >> (main_priority - 1) & 1);
+    *priority = above ? main_priority - 1 : main_priority;
+    int32_t main_core = (int32_t)svcGetCurrentProcessorNumber();
+    int32_t audio_core = audio_thread.created ? audio_thread.core : -1;
+    int32_t spare = -2, shared = -2;
+    for (int32_t candidate = 0; candidate < 64; candidate++) {
+        if (!(cores >> candidate & 1) || candidate == main_core)
+            continue;
+        shared = candidate;
+        if (candidate != audio_core)
+            spare = candidate;
+    }
+    *core = spare != -2 ? spare : shared;
+    video_thread.entry = entry;
+    video_thread.argument = argument;
+    video_thread.core = -1;
+    Result rc = threadCreate(&video_thread.thread, video_main, NULL, video_stack, VIDEO_STACK_BYTES,
+                             *priority, *core);
+    if (R_FAILED(rc) && *core != -2) {
+        *core = -2;
+        rc = threadCreate(&video_thread.thread, video_main, NULL, video_stack, VIDEO_STACK_BYTES,
+                          *priority, *core);
+    }
+    video_thread.created = R_SUCCEEDED(rc);
+    return video_thread.created;
+}
+
+bool moonlightVideoThreadStart(void)
+{
+    video_thread.started = video_thread.created && R_SUCCEEDED(threadStart(&video_thread.thread));
+    return video_thread.started;
+}
+
+/* Waits for a started thread to return, then frees it; an unstarted one is only freed. */
+void moonlightVideoThreadJoin(void)
+{
+    if (!video_thread.created)
+        return;
+    if (video_thread.started)
+        threadWaitForExit(&video_thread.thread);
+    threadClose(&video_thread.thread);
+    video_thread.created = false;
+    video_thread.started = false;
+}
+
+/* The core the video thread runs on, -1 before it first ran. */
+int32_t moonlightVideoThreadCore(void)
+{
+    return __atomic_load_n(&video_thread.core, __ATOMIC_RELAXED);
+}
+
+/* Whether the file at `path` exists, for switches a tester drops on the SD card. */
+bool moonlightPlatformFileExists(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+
 bool moonlightPlatformFinish(void)
 {
     if (!report)

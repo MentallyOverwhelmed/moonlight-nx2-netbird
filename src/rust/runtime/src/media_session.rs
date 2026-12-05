@@ -90,6 +90,11 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
         self.media.as_mut().and_then(Media::take_arrivals)
     }
 
+    /// The open media's video channel.
+    pub fn video_channel(&mut self) -> Option<&mut V> {
+        self.media.as_mut().map(Media::video_mut)
+    }
+
     pub fn begin_drain(&mut self, now_ms: u64) {
         if let Some(media) = self.media.as_mut() {
             self.closing = true;

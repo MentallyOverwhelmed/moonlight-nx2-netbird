@@ -195,7 +195,8 @@ pub struct HostWindow {
     pub capture_gap: Spread,
     /// Arrival minus capture timestamp, every frame.
     pub arrival: Spread,
-    /// Arrival minus capture minus processing: send pacing, network and the client's read.
+    /// Arrival minus capture minus processing: send pacing and the network, plus the frame
+    /// loop's read delay on the video-in-loop path.
     pub after_processing: Spread,
 }
 

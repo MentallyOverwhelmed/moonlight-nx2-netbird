@@ -33,6 +33,7 @@ unsafe extern "C" {
         value: *const core::ffi::c_void,
         length: u32,
     ) -> i32;
+    fn poll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
     fn moonlightIoSocketOpen(address: *const [u8; 4], port: u16, status: *mut Status);
     fn moonlightIoDatagramOpen(address: *const [u8; 4], port: u16, status: *mut Status);
     fn moonlightIoDatagramReceiveBuffer(
@@ -57,6 +58,16 @@ unsafe extern "C" {
         status: *mut Status,
     );
 }
+
+/// `struct pollfd`.
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const POLL_IN: i16 = 0x0001;
 
 fn io_error(status: &Status) -> IoError {
     match status.kind {
@@ -182,6 +193,22 @@ impl Datagram for UdpSocket {
 
     fn close(&mut self) -> Result<(), IoError> {
         self.socket.close()
+    }
+
+    /// poll() takes whole milliseconds, so the wait rounds up. A failed poll cannot say, so
+    /// the caller sleeps and reads, and that read reports any error.
+    fn wait_readable(&mut self, timeout_us: u64) -> Option<bool> {
+        let mut entry = PollFd {
+            fd: self.socket.fd,
+            events: POLL_IN,
+            revents: 0,
+        };
+        let timeout_ms = i32::try_from(timeout_us.div_ceil(1000)).unwrap_or(i32::MAX);
+        match unsafe { poll(&mut entry, 1, timeout_ms) } {
+            0 => Some(false),
+            1.. => Some(true),
+            _ => None,
+        }
     }
 
     fn now_us(&self) -> Option<u64> {

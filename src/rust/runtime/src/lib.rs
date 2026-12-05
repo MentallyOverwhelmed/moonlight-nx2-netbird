@@ -34,6 +34,8 @@ pub mod net;
 mod opus;
 #[cfg(all(target_os = "none", feature = "diagnostic-sdk-decode"))]
 mod ref_replay;
+#[cfg(all(target_os = "none", feature = "frontend"))]
+mod video_thread;
 
 #[cfg(any(target_os = "none", feature = "host-renderer"))]
 mod cache_file;

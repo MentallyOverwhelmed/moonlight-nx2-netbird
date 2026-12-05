@@ -169,8 +169,9 @@ impl ArrivalWindow {
     }
 
     /// The `stream: host` line, in us. `after_processing` is arrival minus capture minus
-    /// Sunshine's processing time: its send pacing and the network, plus the pump's read time
-    /// as arrival is stamped when a pump reads the packet.
+    /// Sunshine's processing time: its send pacing and the network. Arrival is stamped when
+    /// the receive thread reads the packet, so the frame loop's turns are not in it; on the
+    /// video-in-loop path it still includes the wait for the loop's pump.
     pub fn host_text(&self) -> String {
         let host = &self.host;
         format!(
