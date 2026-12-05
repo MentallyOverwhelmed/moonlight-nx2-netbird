@@ -106,6 +106,10 @@ For router, PC and Sunshine settings that keep the stream smooth, see [NETWORK.m
   ([`native_pen_touch`](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#native_pen_touch)).
   On Linux Sunshine also needs access to uinput, for touch and for the controllers.
 - **Controllers**: leave the gamepad type on automatic to get motion (see below).
+- **120 Hz handheld**: when the handheld screen runs at the stream's rate, the app asks for
+  119.88 fps (120000/1001) so the PC stays just under the screen. Give the PC's display a
+  119.88 Hz mode too: at 120.00 Hz the capture repeats or skips a frame about every 8 s. A
+  Sunshine that does not know the request ignores it and streams 120.00.
 
 ## Stream controls
 

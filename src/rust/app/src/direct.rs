@@ -61,6 +61,29 @@ pub trait Dial {
     fn now_ms(&self) -> u64 {
         0
     }
+    /// The screen the stream will show on, when known.
+    fn display(&self) -> Option<Display> {
+        None
+    }
+}
+
+/// The console's screen: its nominal refresh, and whether it follows the frames (VRR).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Display {
+    pub refresh_hz: u32,
+    pub vrr: bool,
+}
+
+/// The rate to ask Sunshine for, in `clientRefreshRateX100` units, or 0 for `fps` itself.
+/// A VRR screen at the stream's rate is asked for slightly less, so the host's fixed capture
+/// clock never outruns the panel and every frame arrives with time to spare.
+pub fn exact_rate(fps: u16, display: Option<Display>) -> u32 {
+    match display {
+        Some(display) if display.vrr && display.refresh_hz == u32::from(fps) => {
+            moonlight_nx2_sunshine::stream::ntsc_x100(fps)
+        }
+        _ => 0,
+    }
 }
 
 impl<D: Dial + ?Sized> Dial for Box<D> {
@@ -88,6 +111,10 @@ impl<D: Dial + ?Sized> Dial for Box<D> {
 
     fn now_ms(&self) -> u64 {
         (**self).now_ms()
+    }
+
+    fn display(&self) -> Option<Display> {
+        (**self).display()
     }
 }
 
@@ -707,7 +734,7 @@ impl<D: Dial> DirectLink<D> {
                 let (Some(start), Some(key)) = (active.start.as_ref(), active.key.as_ref()) else {
                     return Err(failure("invalid_state", "No start was asked for"));
                 };
-                let request = stream_request(start);
+                let request = stream_request(start, exact_rate(start.fps, self.dial.display()));
                 let target = launch::target(app, resume, &request, key, start.options);
                 let (path, rest) = target.split_once('?').unwrap_or((&target, ""));
                 (true, format!("{path}?{query}&{rest}"))
@@ -889,7 +916,7 @@ impl<D: Dial> DirectLink<D> {
                     active.rtsp = Some(Handshake::new(
                         self.address,
                         port,
-                        stream_request(start),
+                        stream_request(start, exact_rate(start.fps, self.dial.display())),
                         key,
                     ));
                     Next::Call(Step::Rtsp)
@@ -1201,12 +1228,12 @@ impl<D: Dial> DirectLink<D> {
     }
 }
 
-fn stream_request(start: &Start) -> StreamRequest {
+fn stream_request(start: &Start, fps_x100: u32) -> StreamRequest {
     StreamRequest {
         width: start.width,
         height: start.height,
         fps: start.fps,
-        fps_x100: 0,
+        fps_x100,
         bitrate_kbps: start.bitrate_kbps,
         packet_size: PACKET_SIZE,
         codecs: codecs(start.codec),

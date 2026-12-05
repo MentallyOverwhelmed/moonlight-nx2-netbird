@@ -263,10 +263,11 @@ impl Stream {
             "off"
         };
         log(&format!(
-            "stream: direct {}x{}@{} {:?} bitrate={} kbps auto={aim} packet={} encryption={:#x} audio={}ch/{}ms",
+            "stream: direct {}x{}@{} fps_x100={} {:?} bitrate={} kbps auto={aim} packet={} encryption={:#x} audio={}ch/{}ms",
             stream.width,
             stream.height,
             stream.fps,
+            stream.fps_x100,
             stream.codec,
             client
                 .requested_options()

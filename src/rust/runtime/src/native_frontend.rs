@@ -144,6 +144,13 @@ impl moonlight_nx2_app::direct::Dial for NativeDial {
         (unsafe { sdk::moonlightNowNs() }) / 1_000_000
     }
 
+    fn display(&self) -> Option<moonlight_nx2_app::direct::Display> {
+        Some(moonlight_nx2_app::direct::Display {
+            refresh_hz: crate::stream_stats::refresh_hz()?,
+            vrr: crate::stream_stats::vrr(),
+        })
+    }
+
     fn datagram(
         &mut self,
         address: [u8; 4],

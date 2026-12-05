@@ -539,6 +539,7 @@ const SITE_NAMES: [&str; SITES] = ["submit", "poll", "readback", "upload", "flig
 const FRAME_DEFAULT_NS: u64 = 16_666_667;
 
 static FRAME_NS: AtomicU64 = AtomicU64::new(0);
+static REFRESH_HZ: AtomicU32 = AtomicU32::new(0);
 static OVERRUNS: [AtomicU32; SITES] = [const { AtomicU32::new(0) }; SITES];
 static OVERRUN_MAX_US: [AtomicU32; SITES] = [const { AtomicU32::new(0) }; SITES];
 
@@ -546,6 +547,12 @@ static OVERRUN_MAX_US: [AtomicU32; SITES] = [const { AtomicU32::new(0) }; SITES]
 pub fn set_refresh_hz(hz: u32) {
     let frame_ns = 1_000_000_000u64.checked_div(u64::from(hz)).unwrap_or(0);
     FRAME_NS.store(frame_ns, Ordering::Relaxed);
+    REFRESH_HZ.store(hz, Ordering::Relaxed);
+}
+
+/// The display's nominal refresh, None until the display reported it.
+pub fn refresh_hz() -> Option<u32> {
+    Some(REFRESH_HZ.load(Ordering::Relaxed)).filter(|hz| *hz != 0)
 }
 
 /// One refresh of the display, None until the display reported its rate.

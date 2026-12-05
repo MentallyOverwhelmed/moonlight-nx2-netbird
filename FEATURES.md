@@ -17,6 +17,7 @@
 ## Video
 - AV1 on the console's hardware decoder, with H.264 as the fallback
 - 120 fps by default on a 120 Hz display, handheld included; docked at 1440p or 1080p
+- Handheld at 120 Hz asks the PC for 119.88 fps, so frames never queue behind the screen
 - Automatic, 720p or 1080p; 1440p and 4K when docked (4K at 60 fps)
 - The stream switches resolution when you dock or undock
 - Bitrate from a network test, or 5–150 Mbps
