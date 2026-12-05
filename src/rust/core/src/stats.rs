@@ -270,8 +270,9 @@ const PACER_RATE_SPAN: u64 = 20;
 
 /// With VRR and Smooth motion, when to present each frame: a clock that ticks at the stream's
 /// cadence and follows the host's real rate, with frames shown `PACER_HOLD_NS` after their
-/// tick. A frame later than that is shown at once; one off by over half a frame, after a gap
-/// or a burst, sets the clock again.
+/// tick. A frame later than that is shown at once; one over half a frame late, after a gap,
+/// or three quarters early, in a burst, sets the clock again. One early by less, as a unit the
+/// hold submitted can be, is held its most and leaves the clock where it is.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Pacer {
     /// When the next frame is expected, 0 before the first.
@@ -293,9 +294,21 @@ impl Pacer {
     /// `refresh_ns`. The clock moves on to the next frame.
     pub fn hold(&mut self, now_ns: u64, refresh_ns: u64) -> u64 {
         let error = now_ns as i64 - self.tick_ns as i64;
-        if self.tick_ns == 0 || error.unsigned_abs() > self.period_ns / 2 {
+        let early = error < 0 && error.unsigned_abs() > self.period_ns / 2;
+        if self.tick_ns == 0
+            || error > (self.period_ns / 2) as i64
+            || -error > (self.period_ns * 3 / 4) as i64
+        {
             self.restart(now_ns);
             return 0;
+        }
+        if early {
+            let due = self.tick_ns + PACER_HOLD_NS;
+            self.tick_ns += self.period_ns;
+            return due
+                .saturating_sub(now_ns)
+                .min(PACER_HOLD_MAX_NS)
+                .min(refresh_ns / 2);
         }
         let tick = self.tick_ns as i64 + (error >> PACER_PHASE_SHIFT);
         let span = self.nominal_ns * PACER_RATE_SPAN / 1024;
