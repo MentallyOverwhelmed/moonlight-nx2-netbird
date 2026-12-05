@@ -170,7 +170,7 @@ impl BitrateAim {
     }
 
     /// Auto's usual `balanced_kbps` for a stream `height` lines tall at `fps`, in whole Mbps.
-    /// Quality triples it, but keeps an average frame within a sixteenth of the largest unit
+    /// Quality doubles it, but keeps an average frame within a sixteenth of the largest unit
     /// the decoder takes, so keyframes have room. Speed takes 60 %.
     pub fn apply(self, balanced_kbps: u32, fps: u32, height: u32) -> u32 {
         let mbps = |kbps: u32| kbps / 1000 * 1000;
@@ -179,7 +179,7 @@ impl BitrateAim {
                 let frame_bits = input_max(height) / KEYFRAME_ROOM * 8;
                 let budget = u64::from(fps) * frame_bits / 1000;
                 let budget = u32::try_from(budget).unwrap_or(u32::MAX);
-                mbps(balanced_kbps.saturating_mul(3).min(budget)).max(balanced_kbps)
+                mbps(balanced_kbps.saturating_mul(2).min(budget)).max(balanced_kbps)
             }
             Self::Balanced => balanced_kbps,
             Self::Speed => mbps(balanced_kbps.saturating_mul(3) / 5 + 500).max(1000),
