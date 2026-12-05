@@ -594,6 +594,11 @@ impl<F: Files + Clone> Client<F> {
         self.driver.service().requested_options()
     }
 
+    /// Whether the stream takes input now: false while the overlay is open.
+    pub fn allow_input(&self) -> bool {
+        self.bridge.model().allow_input()
+    }
+
     pub fn session_epoch(&self) -> Option<moonlight_nx2_app::policy::Epoch> {
         self.driver.session_epoch()
     }

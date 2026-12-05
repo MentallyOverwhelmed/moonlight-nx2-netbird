@@ -321,18 +321,19 @@ static struct {
     uint32_t hidden;
 } pad_watch;
 
-static size_t pad_history(HidNpadIdType id, uint32_t style, HidNpadCommonState *states)
+static size_t pad_history(HidNpadIdType id, uint32_t style, HidNpadCommonState *states,
+                          size_t count)
 {
     if (style & HidNpadStyleTag_NpadFullKey)
-        return hidGetNpadStatesFullKey(id, states, PAD_HISTORY);
+        return hidGetNpadStatesFullKey(id, states, count);
     if (style & HidNpadStyleTag_NpadHandheld)
-        return hidGetNpadStatesHandheld(id, states, PAD_HISTORY);
+        return hidGetNpadStatesHandheld(id, states, count);
     if (style & HidNpadStyleTag_NpadJoyDual)
-        return hidGetNpadStatesJoyDual(id, states, PAD_HISTORY);
+        return hidGetNpadStatesJoyDual(id, states, count);
     if (style & HidNpadStyleTag_NpadJoyLeft)
-        return hidGetNpadStatesJoyLeft(id, states, PAD_HISTORY);
+        return hidGetNpadStatesJoyLeft(id, states, count);
     if (style & HidNpadStyleTag_NpadJoyRight)
-        return hidGetNpadStatesJoyRight(id, states, PAD_HISTORY);
+        return hidGetNpadStatesJoyRight(id, states, count);
     return 0;
 }
 
@@ -346,7 +347,9 @@ static bool same_pad(const HidNpadCommonState *a, const HidNpadCommonState *b)
 static void watch_pad(int source, PadState *pad)
 {
     HidNpadCommonState states[PAD_HISTORY];
-    size_t count = padIsConnected(pad) ? pad_history(source_id(source), padGetStyleSet(pad), states) : 0;
+    size_t count = padIsConnected(pad)
+        ? pad_history(source_id(source), padGetStyleSet(pad), states, PAD_HISTORY)
+        : 0;
     for (size_t i = 1; i < count; i++) {
         HidNpadCommonState state = states[i];
         size_t at = i;
@@ -378,6 +381,29 @@ void moonlightPlatformTakePadWatch(uint32_t *updates, uint32_t *hidden)
     }
     *hidden = pad_watch.hidden;
     pad_watch.hidden = 0;
+}
+
+/* The touch screen state the last read took, and whether a finger was down then. */
+static uint64_t touch_seen;
+static bool touch_down;
+
+/* Whether HID wrote a pad state or a touch since the last read: a new state on a connected
+   pad, or any touch update while a finger is or was down. Reads only shared memory. */
+bool moonlightPlatformInputFresh(void)
+{
+    HidTouchScreenState touch = {0};
+    if (hidGetTouchScreenStates(&touch, 1) && touch.sampling_number != touch_seen &&
+        (touch.count > 0 || touch_down))
+        return true;
+    for (int source = 0; source < SOURCES; source++) {
+        PadState *pad = &pads[source];
+        HidNpadCommonState state;
+        if (padIsConnected(pad) &&
+            pad_history(source_id(source), padGetStyleSet(pad), &state, 1) == 1 &&
+            state.sampling_number > pad_watch.seen[source])
+            return true;
+    }
+    return false;
 }
 
 /* Every source's pad slot and motion slot. */
@@ -558,6 +584,8 @@ bool moonlightPlatformInputRead(uint64_t sample, uint8_t *input, size_t bytes, u
     memcpy(input, &state, sizeof(state));
     HidTouchScreenState touch = {0};
     hidGetTouchScreenStates(&touch, 1);
+    touch_seen = touch.sampling_number;
+    touch_down = touch.count > 0;
     memcpy(input + 128, &touch, sizeof(touch));
     read_sources(sources);
     return true;

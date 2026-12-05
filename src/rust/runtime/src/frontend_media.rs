@@ -1,6 +1,6 @@
 use crate::{
     client::Client,
-    hid::FrameInput,
+    hid::{FrameInput, FreshInput},
     media_session::{self, Session},
     render::Renderer,
 };
@@ -49,11 +49,43 @@ pub fn send_input<F: Files + Clone>(
     if client.session_epoch() != Some(epoch) {
         return;
     }
+    record_input(outbox, client, input, now_ms, false);
+}
+
+fn record_input<F: Files + Clone>(
+    outbox: &Outbox,
+    client: &mut Client<F>,
+    input: &FrameInput,
+    now_ms: u64,
+    waiting: bool,
+) {
     let mut record = [0u8; MAX_INPUT_BYTES];
     let length = client.input(input, now_ms).take(&mut record);
     if length != 0 {
-        crate::stream_stats::input_sent(crate::render_platform::now_ns());
+        crate::stream_stats::input_sent(crate::render_platform::now_ns(), waiting);
         let _ = outbox.input(&record[..length]);
+    }
+}
+
+/// Sends input HID wrote since the last look, from the slices of the stream's waits, so a pad
+/// change goes out within a slice rather than at the next turn. The turn still reads and
+/// sends its own sample; the recorder sends only what changed, so nothing goes out twice.
+pub struct WaitInput<'w, F: Files + Clone> {
+    pub outbox: &'w Outbox,
+    pub client: &'w mut Client<F>,
+    pub fresh: &'w mut dyn FreshInput,
+    pub epoch: Epoch,
+}
+
+impl<F: Files + Clone> WaitInput<'_, F> {
+    pub fn poll(&mut self) {
+        if self.client.session_epoch() != Some(self.epoch) || !self.client.allow_input() {
+            return;
+        }
+        if let Some(input) = self.fresh.read_fresh() {
+            let now_ms = crate::render_platform::now_ns() / 1_000_000;
+            record_input(self.outbox, self.client, &input, now_ms, true);
+        }
     }
 }
 
@@ -98,6 +130,8 @@ pub fn step<
     client: &mut Client<F>,
     renderer: &mut Renderer,
     tick: Tick,
+    outbox: &Outbox,
+    fresh: &mut dyn FreshInput,
 ) -> Result<media_session::Step, Error> {
     if client.session_epoch() != Some(tick.epoch) {
         return Err(Error::Stale);
@@ -106,7 +140,13 @@ pub fn step<
     let mut count = 0;
     let mut skipped = 0u64;
     let mut overflow = false;
-    let result = session.step_observed(
+    let mut waits = WaitInput {
+        outbox,
+        client: &mut *client,
+        fresh,
+        epoch: tick.epoch,
+    };
+    let result = session.step_observed_with(
         renderer,
         &mut NoInput,
         tick.now_ms,
@@ -121,6 +161,7 @@ pub fn step<
                 overflow = true;
             }
         },
+        &mut || waits.poll(),
     );
     report_refusal(client, &result);
     for _ in 0..skipped {

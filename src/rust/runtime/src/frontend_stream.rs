@@ -8,7 +8,7 @@ use crate::{
     client::Client,
     device::log,
     frontend_media::{self, Tick},
-    hid::FrameInput,
+    hid::{FrameInput, FreshInput},
     media_session::{self, Session},
     net::{NetSocket, PeerConnector, UdpSocket},
     opus::HwOpus,
@@ -390,10 +390,22 @@ impl Stream {
         running.session.begin_drain(now_ms);
     }
 
-    /// Waits for the renderer with the stream's decoder watched, while a stream runs.
-    pub fn settle(&mut self, renderer: &mut Renderer) {
+    /// Waits for the renderer with the stream's decoder watched, while a stream runs, sending
+    /// fresh input from the wait's slices.
+    pub fn settle<F: Files + Clone>(
+        &mut self,
+        client: &mut Client<F>,
+        renderer: &mut Renderer,
+        fresh: &mut dyn FreshInput,
+    ) {
         if let Some(running) = self.running.as_mut() {
-            running.session.settle(renderer);
+            let mut waits = frontend_media::WaitInput {
+                outbox: &running.input,
+                client,
+                fresh,
+                epoch: running.epoch,
+            };
+            running.session.settle_with(renderer, &mut || waits.poll());
         }
     }
 
@@ -420,6 +432,7 @@ impl Stream {
         client: &mut Client<F>,
         renderer: &mut Renderer,
         input: &FrameInput,
+        fresh: &mut dyn FreshInput,
         now_ms: u64,
         interactive: bool,
     ) -> bool {
@@ -432,7 +445,14 @@ impl Stream {
             interactive,
         };
         frontend_media::send_input(&running.input, client, input, running.epoch, now_ms);
-        let result = frontend_media::step(&mut running.session, client, renderer, tick);
+        let result = frontend_media::step(
+            &mut running.session,
+            client,
+            renderer,
+            tick,
+            &running.input,
+            fresh,
+        );
         running.check_audio(client);
         let presented = result.is_ok();
         if let Ok(step) = &result

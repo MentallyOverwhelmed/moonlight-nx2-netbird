@@ -90,6 +90,7 @@ pub fn clear() {
     SAMPLE_GAP.take();
     SENT_AGE.take();
     SEND_GAP.take();
+    SENT_WAITING.store(0, Ordering::Relaxed);
     LAST_SENT_NS.store(0, Ordering::Relaxed);
     take_host_mean_us();
     take_stages();
@@ -103,7 +104,11 @@ pub fn input_sampled(now_ns: u64) {
     }
 }
 
-pub fn input_sent(now_ns: u64) {
+/// `waiting` when the send came from a wait slice rather than the turn.
+pub fn input_sent(now_ns: u64, waiting: bool) {
+    if waiting {
+        SENT_WAITING.fetch_add(1, Ordering::Relaxed);
+    }
     let sampled = SAMPLED_NS.load(Ordering::Relaxed);
     if sampled == 0 {
         return;
@@ -131,6 +136,7 @@ static SAMPLE_GAP: StageTotal = StageTotal::new();
 static SENT_AGE: StageTotal = StageTotal::new();
 static SEND_GAP: StageTotal = StageTotal::new();
 static LAST_SENT_NS: AtomicU64 = AtomicU64::new(0);
+static SENT_WAITING: AtomicU32 = AtomicU32::new(0);
 
 /// The `stream: input` figures since the last call: how far apart the loop sampled input,
 /// how old a sample was when sent, how far apart sends were, and what HID wrote on the
@@ -139,8 +145,9 @@ pub fn take_input_text(hid_updates: u32, unseen: u32) -> String {
     let (samples, gap_mean, gap_max) = SAMPLE_GAP.take();
     let (sent, age_mean, age_max) = SENT_AGE.take();
     let (_, send_mean, send_max) = SEND_GAP.take();
+    let waiting = SENT_WAITING.swap(0, Ordering::Relaxed);
     format!(
-        "input samples={samples} sample_gap mean/max us={gap_mean}/{gap_max} sent={sent} age mean/max us={age_mean}/{age_max} send_gap mean/max us={send_mean}/{send_max} hid_updates={hid_updates} unseen={unseen}"
+        "input samples={samples} sample_gap mean/max us={gap_mean}/{gap_max} sent={sent} from_waits={waiting} age mean/max us={age_mean}/{age_max} send_gap mean/max us={send_mean}/{send_max} hid_updates={hid_updates} unseen={unseen}"
     )
 }
 

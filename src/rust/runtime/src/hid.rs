@@ -43,7 +43,18 @@ const PATTERN_CHORD: u64 = (1 << 4) | (1 << 5);
 #[cfg(feature = "ui-pattern")]
 const FILTER_CHORD: u64 = (1 << 8) | (1 << 9);
 
+/// A stream input read outside the turn, from the loop's waits.
+pub trait FreshInput {
+    /// A new sample when HID wrote a pad state or a touch since the last read, else None.
+    fn read_fresh(&mut self) -> Option<FrameInput>;
+}
+
 impl InputGate {
+    /// Once every pad and touch was let go after the start; the gate then passes input as is.
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+
     pub fn filter(&mut self, bytes: &mut [u8]) -> Result<FrameInput, Error> {
         let input = FrameInput::decode(bytes)?;
         if !self.armed {
@@ -324,6 +335,7 @@ mod device {
         fn moonlightPlatformRumble(source: u32, low: u16, high: u16);
         fn moonlightPlatformRumbleStop();
         fn moonlightPlatformTakePadWatch(updates: *mut u32, hidden: *mut u32);
+        fn moonlightPlatformInputFresh() -> bool;
     }
 
     /// Pad states HID wrote on the busiest pad, and pad changes no read saw, since the last
@@ -415,8 +427,11 @@ mod device {
 
         /// `claim` lets a controller that presses A become the primary pad.
         pub fn read(&mut self, renderer: &mut Renderer, claim: bool) -> Result<FrameInput, Error> {
+            self.fill(renderer.input_mut()?, claim)
+        }
+
+        fn fill(&mut self, input: &mut [u8], claim: bool) -> Result<FrameInput, Error> {
             self.sample = self.sample.checked_add(1).ok_or(Error::Invalid)?;
-            let input = renderer.input_mut()?;
             let read = unsafe {
                 moonlightPlatformInputRead(
                     self.sample,
@@ -474,6 +489,18 @@ mod device {
                 .iter()
                 .position(|slot| *slot == Some(VIRTUAL_SOURCE))
                 .map(|player| player as u8)
+        }
+    }
+
+    /// Reads into its own buffer, not the renderer's, so it never waits for the GPU.
+    impl super::FreshInput for Sampler {
+        fn read_fresh(&mut self) -> Option<FrameInput> {
+            if !unsafe { moonlightPlatformInputFresh() } {
+                crate::stream_stats::input_sampled(crate::render_platform::now_ns());
+                return None;
+            }
+            let mut input = [0; REQUIRED_BYTES];
+            self.fill(&mut input, false).ok()
         }
     }
 

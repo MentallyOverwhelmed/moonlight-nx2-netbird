@@ -6,11 +6,16 @@ use crate::{
     video::{self, Presentation, Video},
 };
 use moonlight_nx2_app::{
-    media::{self, InputSource, Media, PcmChannel, Progress, Pump, VideoChannel},
+    media::{
+        self, Decoder, InputSource, Media, PcmChannel, Poll, Progress, Pump, Submit, VideoChannel,
+    },
     policy::Observation,
     service::RuntimeEvent,
 };
-use moonlight_nx2_core::decoder::{Backend, SURFACES};
+use moonlight_nx2_core::{
+    decoder::{Backend, SURFACES},
+    media::Header,
+};
 use moonlight_nx2_io::{
     audio::{self, Device},
     media::Channel,
@@ -128,8 +133,13 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
     /// Waits for the renderer before the turn, reading the video socket meanwhile so packets
     /// are stamped when they come.
     pub fn settle(&mut self, renderer: &mut Renderer) {
+        self.settle_with(renderer, &mut || {});
+    }
+
+    /// `settle`, calling `waits` between the slices of its waits.
+    pub fn settle_with(&mut self, renderer: &mut Renderer, waits: &mut dyn FnMut()) {
         match self.media.as_mut() {
-            Some(media) => self.video.settle(renderer, &mut Listen(media)),
+            Some(media) => self.video.settle(renderer, &mut Listen(media, waits)),
             None => self.video.settle(renderer, &mut ()),
         }
     }
@@ -142,13 +152,29 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
         interactive: bool,
         report: &mut impl FnMut(RuntimeEvent),
     ) -> Result<Step, Error> {
+        self.step_with(renderer, input, now_ms, interactive, report, &mut || {})
+    }
+
+    /// `step`, calling `waits` between the slices of the decoder's and renderer's waits.
+    pub fn step_with(
+        &mut self,
+        renderer: &mut Renderer,
+        input: &mut impl InputSource,
+        now_ms: u64,
+        interactive: bool,
+        report: &mut impl FnMut(RuntimeEvent),
+        waits: &mut dyn FnMut(),
+    ) -> Result<Step, Error> {
         if let Some(error) = self.failure {
             return Err(error);
         }
         let media = self.media.as_mut().ok_or(Error::Closed)?;
         let before = self.video.stats();
-        let progress = match media.step(&mut self.video.tick(renderer, interactive), input, now_ms)
-        {
+        let mut decoder = Waits {
+            decoder: self.video.tick(renderer, interactive),
+            waits,
+        };
+        let progress = match media.step(&mut decoder, input, now_ms) {
             Ok(progress) => progress,
             Err(failure) => {
                 platform::log(&alloc::format!("media: failed {failure:?}"));
@@ -183,11 +209,31 @@ impl<'a, B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P
         interactive: bool,
         report: &mut impl FnMut(Observation),
     ) -> Result<Step, Error> {
+        self.step_observed_with(renderer, input, now_ms, interactive, report, &mut || {})
+    }
+
+    /// `step_observed`, calling `waits` as `step_with` does.
+    pub fn step_observed_with(
+        &mut self,
+        renderer: &mut Renderer,
+        input: &mut impl InputSource,
+        now_ms: u64,
+        interactive: bool,
+        report: &mut impl FnMut(Observation),
+        waits: &mut dyn FnMut(),
+    ) -> Result<Step, Error> {
         let (mut ended, mut failed) = (false, false);
-        let result = self.step(renderer, input, now_ms, interactive, &mut |event| {
-            ended |= event == RuntimeEvent::MediaEnded;
-            failed |= event == RuntimeEvent::MediaFailed;
-        });
+        let result = self.step_with(
+            renderer,
+            input,
+            now_ms,
+            interactive,
+            &mut |event| {
+                ended |= event == RuntimeEvent::MediaEnded;
+                failed |= event == RuntimeEvent::MediaFailed;
+            },
+            waits,
+        );
         if let Ok(step) = &result {
             if let Some(bytes) = step.accepted_bytes {
                 report(Observation::Received { bytes });
@@ -246,15 +292,101 @@ impl<B: Backend<N>, S: Socket, D: Device, V: VideoChannel, const N: usize, P: Pc
     }
 }
 
-/// Reads the video socket between steps; no audio, since the step plays it.
-struct Listen<'m, 'a, S: Socket, D: Device, V: VideoChannel, P: PcmChannel>(
+/// Reads the video socket between steps; no audio, since the step plays it. `waits` runs at
+/// each slice's pump, which every listen follows.
+struct Listen<'m, 'a, 'w, S: Socket, D: Device, V: VideoChannel, P: PcmChannel>(
     &'m mut Media<'a, S, D, V, P>,
+    &'w mut dyn FnMut(),
 );
 
-impl<S: Socket, D: Device, V: VideoChannel, P: PcmChannel> Pump for Listen<'_, '_, S, D, V, P> {
-    fn pump(&mut self, _now_ms: u64) {}
+impl<S: Socket, D: Device, V: VideoChannel, P: PcmChannel> Pump for Listen<'_, '_, '_, S, D, V, P> {
+    fn pump(&mut self, _now_ms: u64) {
+        (self.1)();
+    }
 
     fn listen(&mut self, now_ms: u64) {
         self.0.listen_video(now_ms);
+    }
+}
+
+/// The step's decoder, with `waits` run wherever its waits pump.
+struct Waits<'w, D: Decoder> {
+    decoder: D,
+    waits: &'w mut dyn FnMut(),
+}
+
+impl<D: Decoder> Decoder for Waits<'_, D> {
+    fn submit(&mut self, header: &Header, payload: &[u8]) -> Submit {
+        self.decoder.submit(header, payload)
+    }
+
+    fn submit_timed(
+        &mut self,
+        header: &Header,
+        payload: &[u8],
+        received_us: Option<u64>,
+    ) -> Submit {
+        self.decoder.submit_timed(header, payload, received_us)
+    }
+
+    fn poll(&mut self) -> Poll {
+        self.decoder.poll_pumping(&mut WaitPump {
+            pump: &mut (),
+            waits: self.waits,
+        })
+    }
+
+    fn submit_pumping(
+        &mut self,
+        header: &Header,
+        payload: &[u8],
+        received_us: Option<u64>,
+        audio: &mut dyn Pump,
+    ) -> Submit {
+        let mut pump = WaitPump {
+            pump: audio,
+            waits: self.waits,
+        };
+        self.decoder
+            .submit_pumping(header, payload, received_us, &mut pump)
+    }
+
+    fn host_processing(&mut self, host_us: u32) {
+        self.decoder.host_processing(host_us);
+    }
+
+    fn poll_pumping(&mut self, audio: &mut dyn Pump) -> Poll {
+        let mut pump = WaitPump {
+            pump: audio,
+            waits: self.waits,
+        };
+        self.decoder.poll_pumping(&mut pump)
+    }
+
+    fn pending(&mut self) -> bool {
+        self.decoder.pending()
+    }
+}
+
+/// A pump that runs `waits` after each of its slices.
+struct WaitPump<'p, 'w> {
+    pump: &'p mut dyn Pump,
+    waits: &'w mut dyn FnMut(),
+}
+
+impl Pump for WaitPump<'_, '_> {
+    fn pump(&mut self, now_ms: u64) {
+        self.pump.pump(now_ms);
+        (self.waits)();
+    }
+
+    fn unit_ready(&mut self, now_ms: u64) -> bool {
+        let ready = self.pump.unit_ready(now_ms);
+        (self.waits)();
+        ready
+    }
+
+    fn listen(&mut self, now_ms: u64) {
+        self.pump.listen(now_ms);
     }
 }

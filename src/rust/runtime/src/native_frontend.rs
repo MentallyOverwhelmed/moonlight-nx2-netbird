@@ -8,7 +8,7 @@ use crate::{
     files::Directory,
     frontend::{Connections, Frontend, MediaRequest},
     frontend_stream::{Control, Stream},
-    hid::{InputGate, Sampler},
+    hid::{FrameInput, FreshInput, InputGate, Sampler},
     net::NetSocket,
     render::{Config, Renderer},
     sdk,
@@ -168,6 +168,22 @@ impl Drop for NativeConnections {
     }
 }
 
+/// The sampler as the stream's waits read it: only on the stream screen once the gate passes
+/// input, so the turn alone handles the UI and the gate's start.
+struct WaitSampler<'s> {
+    sampler: &'s mut Sampler,
+    live: bool,
+}
+
+impl FreshInput for WaitSampler<'_> {
+    fn read_fresh(&mut self) -> Option<FrameInput> {
+        if !self.live {
+            return None;
+        }
+        self.sampler.read_fresh()
+    }
+}
+
 pub fn run() -> bool {
     let stack = unsafe { moonlightPlatformStackAvailable() };
     log(&format!(
@@ -257,7 +273,15 @@ fn execute(
     while unsafe { sdk::appletMainLoop() } && !app.exiting() && !sdk::process_retired() {
         let now = unsafe { sdk::moonlightNowNs() };
         turns.begin(now);
-        stream.settle(renderer);
+        let live = app.screen() == Screen::Streaming && input_gate.armed();
+        stream.settle(
+            &mut app.client,
+            renderer,
+            &mut WaitSampler {
+                sampler: &mut sampler,
+                live,
+            },
+        );
         let input = match sampler
             .read(renderer, app.screen() != Screen::Streaming)
             .and_then(|_| input_gate.filter(renderer.input_mut()?))
@@ -378,7 +402,18 @@ fn execute(
         }
         stream.pump(&mut app.client, renderer, now_ms);
         let compute = app.client.needs_ui_compute(&input, &frame);
-        let presented = stream.step(&mut app.client, renderer, &input, now_ms, compute);
+        let live = app.screen() == Screen::Streaming && input_gate.armed();
+        let presented = stream.step(
+            &mut app.client,
+            renderer,
+            &input,
+            &mut WaitSampler {
+                sampler: &mut sampler,
+                live,
+            },
+            now_ms,
+            compute,
+        );
         if crate::stream_stats::take_oversize_warning() {
             let shown = renderer.storage_mut().ok().and_then(|bytes| {
                 app.client
