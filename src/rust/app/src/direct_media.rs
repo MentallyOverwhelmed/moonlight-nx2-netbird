@@ -368,6 +368,31 @@ impl<U: Datagram, E: video::Events> DirectVideo<U, E> {
         &mut self.events
     }
 
+    /// The same channel with `events` in place of its own, which come back.
+    pub fn replace_events<F: video::Events>(self, events: F) -> (DirectVideo<U, F>, E) {
+        let video = DirectVideo {
+            socket: self.socket,
+            receiver: self.receiver,
+            ping: self.ping,
+            events,
+            connected: self.connected,
+            opened_ms: self.opened_ms,
+            draining: self.draining,
+            refusals: self.refusals,
+            arrivals: self.arrivals,
+        };
+        (video, self.events)
+    }
+
+    /// Waits up to `timeout_us` for a datagram once connected; None when the socket cannot
+    /// wait.
+    pub fn wait_readable(&mut self, timeout_us: u64) -> Option<bool> {
+        if !self.connected {
+            return None;
+        }
+        self.socket.wait_readable(timeout_us)
+    }
+
     fn now_us(&self, now_ms: u64) -> u64 {
         self.socket.now_us().unwrap_or(now_ms.saturating_mul(1000))
     }
@@ -693,6 +718,31 @@ where
     E: video::Events,
     O: OpusDecoder,
 {
+    open_with(connector, stream, events, decoder, audio, now_ms, |video| {
+        video
+    })
+}
+
+/// `open`, with the video channel `video` makes of the direct one, as a thread that reads it.
+#[allow(clippy::type_complexity)]
+pub fn open_with<'a, C, D, E, O, V>(
+    connector: &mut C,
+    stream: &Negotiated,
+    events: E,
+    decoder: Option<O>,
+    audio: Option<(D, &'static mut Slots)>,
+    now_ms: u64,
+    video: impl FnOnce(DirectVideo<C::Datagram, E>) -> V,
+) -> Result<Media<'a, C::Socket, D, V, DirectAudio<C::Datagram, O>>, (Failure, Closed<D>)>
+where
+    C: UdpConnector,
+    C::Socket: Socket + 'a,
+    D: Device,
+    E: video::Events,
+    O: OpusDecoder,
+    V: VideoChannel,
+{
+    let wrap = video;
     let closed = |audio| Closed {
         retained: false,
         audio,
@@ -726,5 +776,5 @@ where
         }
         _ => None,
     };
-    Media::with_channels(video, pcm, audio, AUDIO_CHUNK_BYTES as usize)
+    Media::with_channels(wrap(video), pcm, audio, AUDIO_CHUNK_BYTES as usize)
 }

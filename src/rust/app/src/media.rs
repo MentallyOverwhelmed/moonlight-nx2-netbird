@@ -837,6 +837,10 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         self.video.take_arrivals()
     }
 
+    pub fn video_mut(&mut self) -> &mut VC {
+        &mut self.video
+    }
+
     pub fn listen_video(&mut self, now_ms: u64) {
         self.video.listen_video(now_ms);
     }

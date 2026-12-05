@@ -24,6 +24,11 @@ pub trait Datagram {
     fn now_us(&self) -> Option<u64> {
         None
     }
+    /// Blocks up to `timeout_us` until a datagram can be read: Some(true) when one can, Some
+    /// (false) at the timeout, None where the socket cannot wait.
+    fn wait_readable(&mut self, _timeout_us: u64) -> Option<bool> {
+        None
+    }
 }
 
 pub struct Config {

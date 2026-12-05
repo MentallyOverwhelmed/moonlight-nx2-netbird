@@ -42,6 +42,7 @@ pub mod stream;
 pub mod suspend;
 pub mod system_status;
 pub mod typing;
+pub mod video_thread;
 pub mod virtual_pad;
 pub mod wake;
 pub mod wake_connect;
