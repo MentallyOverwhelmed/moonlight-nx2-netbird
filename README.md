@@ -141,7 +141,7 @@ Open **Settings** before launching a game. An app can keep its own picture optio
 | Codec | AV1, with H.264 as the fallback |
 | Play audio on the PC | On / Off |
 | Optimise game settings | The PC display follows the stream's size and rate |
-| Smooth motion | Evens out frame timing on the handheld screen for about 2 ms of delay; off by default |
+| Smooth motion | Evens out frame timing on the handheld screen for about 1.5 ms of delay; off by default |
 | Quit host app on return | Disconnect also quits the app on the PC |
 | Hold + and - for menu | On / Off |
 | Stream info badge | A small badge with the stream mode over the video |
@@ -174,6 +174,9 @@ The sticks are analog: the knob follows the finger inside its ring and springs b
 
 Each launch writes `switch/moonlight-nx2/rust/runtime-<tick>.log` on the SD card. The third
 line names the commit it was built from. Send the whole file with a bug report.
+
+Video is received on its own thread. To compare with the frame loop reading it, as in 1.1.0,
+create an empty file `switch/moonlight-nx2/video-in-loop` on the SD card; delete it to go back.
 
 ## Development
 
