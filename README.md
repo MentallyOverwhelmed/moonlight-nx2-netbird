@@ -83,7 +83,7 @@ a tag build can be checked locally on x86_64 with the `docker run` above and `--
 
 ## Run
 
-The app needs [kaiHEN](https://github.com/ouncebrew/kaihen), release `20261114c` or later.
+The app needs the latest release of [kaiHEN](https://github.com/ouncebrew/kaihen).
 
 Copy `moonlight-nx2.nro` to `switch/` on the SD card and start it from the homebrew
 menu. **Find PCs** looks for Sunshine on the local network, and **Add a PC** takes an

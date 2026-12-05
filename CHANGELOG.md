@@ -1,13 +1,13 @@
-# moonlight-nx2 1.2.0-test1
+# moonlight-nx2 1.2.0
 
-Test build for 1.2.0. Changes since 1.1.0. Needs kaiHEN release `20261114c` or later.
+Changes since 1.1.0. Needs the latest kaiHEN release.
 
 ## Streaming
 - Lower latency handheld at 120 Hz: with VRR a second frame stood in the decoder behind the one on screen, because the PC sends a little faster than the screen takes frames. The app now drops one frame when that queue stands, and decode at 1080p120 AV1 went from about 8 ms to 4.4 ms. It drops only for a queue that really stands, not for a single slow frame.
 - Handheld at 120 Hz the app asks the PC for 119.88 fps, so frames never queue behind the screen. Give the PC's display a 119.88 Hz mode too: at 120.00 Hz the capture repeats or skips a frame about every 8 s. A Sunshine that doesn't know the request streams 120 as before.
 - Video that arrives while the app waits for the screen or the decoder is read right away, instead of waiting for the next frame's turn.
 - Video is received on its own thread too: socket reads, decryption and reassembly leave the frame loop, about 0.3-0.4 ms a frame at Balanced and 0.65-0.8 ms at Quality.
-  - Not yet tested on the console with the thread on: restart, focus loss and long sessions.
+  - Restart, focus loss and long sessions with the thread on are not tested on the console yet.
 - Audio plays from its own thread, so a busy frame no longer starves it.
 - Controller and touch changes go to the PC as soon as the app sees them, also while it waits for the screen or the decoder, and quick presses between two frames are no longer missed. Motion alone still goes once a frame, so the waits no longer send about 110 gyro-only packets a second.
 - Wi-Fi power save is off while the app is in front, so the radio doesn't doze between packets. It goes back on when you leave the app or quit, and off again when you come back or the console wakes.
@@ -15,8 +15,7 @@ Test build for 1.2.0. Changes since 1.1.0. Needs kaiHEN release `20261114c` or l
 
 ## Settings
 - Auto bitrate leans to Quality, Balanced or Speed: Quality doubles Auto, Speed takes 60 %. Shown under Bitrate while it is Auto; Balanced stays the default.
-- Smooth motion, in Settings > This console: even frame timing on the handheld screen. It holds a frame about 1.5 ms; read to present measured 9.5 ms on Battery saver and 6.8 ms on Performance. Off by default; docked it does nothing.
-- Smooth motion wins back latency: video that comes during its hold goes to the decoder right away (queue 3.4 ms down to 2.1 ms), and an early frame no longer resets its clock, so present gaps stay even.
+- Smooth motion, in Settings > This console: even frame timing on the handheld screen. It holds a frame about 1.5 ms; read to present measured 9.5 ms on Battery saver and 6.8 ms on Performance. Video that comes during the hold goes to the decoder right away, and an early frame doesn't reset its clock, so present gaps stay even. Off by default; docked it does nothing.
 
 ## Builds
 - Built with the 20261127 SDK: libounce 20261127, OunceVK 20261123.1 and GCC 16.
