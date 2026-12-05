@@ -1,7 +1,9 @@
 //! What the console keeps for the Sunshine hosts it paired with itself: for each host, the
 //! GameStream identity made when pairing it and the host's pinned certificate, in the
 //! `sunshine` file. A host gets a new identity each time it is paired, so an entry Sunshine
-//! still lists for an older pairing never matches the console's certificate.
+//! still lists for an older pairing never matches the console's certificate. Hosts on
+//! another port than Sunshine's default are kept in `sunshine-ports` instead, as older builds
+//! refuse the whole `sunshine` file over one address they cannot read.
 //! Format: moonlight-nx2-dev/src/rust/sunshine/README.md, "Keys file".
 
 extern crate alloc;
@@ -16,6 +18,7 @@ use moonlight_nx2_ui::{
 use zeroize::Zeroizing;
 
 pub const FILE: &str = "sunshine";
+pub const PORTS_FILE: &str = "sunshine-ports";
 pub const MAX_HOSTS: usize = 16;
 /// Each host line holds an RSA-2048 key, its certificate and the host's own, about 6 KB.
 pub const MAX_BYTES: usize = 128 * 1024;
@@ -123,10 +126,15 @@ impl Keys {
         Some(())
     }
 
+    /// Every host, in one book.
     pub fn format(&self) -> Option<Zeroizing<Vec<u8>>> {
+        self.format_hosts(|_| true)
+    }
+
+    fn format_hosts(&self, keep: impl Fn(&Address) -> bool) -> Option<Zeroizing<Vec<u8>>> {
         let mut text = Zeroizing::new(String::from(HEADER));
         text.push('\n');
-        for host in &self.hosts {
+        for host in self.hosts.iter().filter(|host| keep(&host.address)) {
             text.push_str("host ");
             text.push_str(host.address.as_str());
             text.push(' ');
@@ -142,13 +150,13 @@ impl Keys {
         (text.len() <= MAX_BYTES).then(|| Zeroizing::new(text.as_bytes().to_vec()))
     }
 
-    pub fn load(files: &mut impl Files) -> (Self, Loaded) {
-        if !files.exists(FILE) {
+    fn load_file(files: &mut impl Files, name: &str) -> (Self, Loaded) {
+        if !files.exists(name) {
             return (Self::default(), Loaded::Missing);
         }
         let mut text = Zeroizing::new(alloc::vec![0; MAX_BYTES + 1]);
         let parsed = files
-            .read(FILE, &mut text)
+            .read(name, &mut text)
             .and_then(|length| Self::parse(&text[..length]));
         match parsed {
             Some(keys) => (keys, Loaded::Read),
@@ -156,8 +164,30 @@ impl Keys {
         }
     }
 
+    /// Both books; a damaged one is left out and reported.
+    pub fn load(files: &mut impl Files) -> (Self, Loaded) {
+        let (mut keys, loaded) = Self::load_file(files, FILE);
+        let (ported, ported_loaded) = Self::load_file(files, PORTS_FILE);
+        for host in ported.hosts {
+            let _ = keys.add(host.address.as_str(), host.identity, host.server);
+        }
+        let loaded = match (loaded, ported_loaded) {
+            (Loaded::Damaged, _) | (_, Loaded::Damaged) => Loaded::Damaged,
+            (Loaded::Missing, Loaded::Missing) => Loaded::Missing,
+            _ => Loaded::Read,
+        };
+        (keys, loaded)
+    }
+
     pub fn save(&self, files: &mut impl Files) -> bool {
-        self.format().is_some_and(|text| files.write(FILE, &text))
+        let ported = |address: &Address| address.as_str().contains(':');
+        let ports_book = self.hosts.iter().any(|host| ported(&host.address));
+        self.format_hosts(|address| !ported(address))
+            .is_some_and(|text| files.write(FILE, &text))
+            && (!ports_book && !files.exists(PORTS_FILE)
+                || self
+                    .format_hosts(ported)
+                    .is_some_and(|text| files.write(PORTS_FILE, &text)))
     }
 
     fn host(&self, address: &Address) -> Option<&Host> {

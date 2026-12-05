@@ -436,39 +436,57 @@ fn last_page(length: usize, size: u32) -> u32 {
     (length as u32).div_ceil(size).saturating_sub(1)
 }
 
-fn octet_ok(octet: &[u8]) -> bool {
-    if octet.is_empty() || octet.len() > 3 {
-        return false;
-    }
-    if octet[0] == b'0' && octet.len() > 1 {
-        return false;
-    }
-    if !octet.iter().all(u8::is_ascii_digit) {
-        return false;
-    }
+/// Sunshine's HTTP port unless it is set up with another; addresses leave this one out.
+pub const DEFAULT_PORT: u16 = 47989;
+/// Base ports whose derived ports, from HTTPS at base - 5 to RTSP at base + 21, all fit.
+pub const PORTS: core::ops::RangeInclusive<u16> = 6..=65514;
 
-    octet
-        .iter()
-        .fold(0u32, |value, digit| value * 10 + (digit - b'0') as u32)
-        <= 255
+fn number(digits: &str) -> Option<u32> {
+    let bytes = digits.as_bytes();
+    if bytes.is_empty() || bytes.len() > 5 || (bytes[0] == b'0' && bytes.len() > 1) {
+        return None;
+    }
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(
+        bytes
+            .iter()
+            .fold(0, |value, digit| value * 10 + (digit - b'0') as u32),
+    )
 }
 
-/// A dotted IPv4 unicast address, without leading zeros.
-pub fn is_address(entry: &str) -> bool {
-    let mut octets = 0;
-    let mut first = 0;
-    for octet in entry.as_bytes().split(|&c| c == b'.') {
-        if !octet_ok(octet) {
-            return false;
+/// A dotted IPv4 unicast address without leading zeros, then an optional `:port`.
+pub fn endpoint(entry: &str) -> Option<([u8; 4], u16)> {
+    let (ip, port) = match entry.split_once(':') {
+        Some((ip, port)) => {
+            let port = u16::try_from(number(port)?).ok()?;
+            (ip, PORTS.contains(&port).then_some(port)?)
         }
-        if octets == 0 {
-            first = octet
-                .iter()
-                .fold(0u32, |value, digit| value * 10 + (digit - b'0') as u32);
-        }
-        octets += 1;
+        None => (entry, DEFAULT_PORT),
+    };
+    let mut octets = [0; 4];
+    let mut parts = ip.split('.');
+    for octet in &mut octets {
+        *octet = u8::try_from(number(parts.next()?)?).ok()?;
     }
-    octets == 4 && first != 0 && first < 224
+    let unicast = (1..224).contains(&octets[0]);
+    (parts.next().is_none() && unicast).then_some((octets, port))
+}
+
+pub fn is_address(entry: &str) -> bool {
+    endpoint(entry).is_some()
+}
+
+/// The address a host is kept under: with its port only when that is not the default.
+pub fn host_address(entry: &str) -> Option<Address> {
+    let ([a, b, c, d], port) = endpoint(entry)?;
+    let mut address = Address::new();
+    let _ = write!(address, "{a}.{b}.{c}.{d}");
+    if port != DEFAULT_PORT {
+        let _ = write!(address, ":{port}");
+    }
+    Some(address)
 }
 
 fn message(text: Option<&str>) -> Option<Message> {
@@ -1222,11 +1240,9 @@ impl Model {
     }
 
     fn connect_typed(&mut self, step: &mut Step) {
-        if !is_address(self.entry.as_str()) {
+        let Some(address) = host_address(self.entry.as_str()) else {
             return;
-        }
-
-        let address = Address::of(self.entry.as_str());
+        };
         self.entry.clear();
         if let Some(index) = self.find_host(&address) {
             self.open_host(self.hosts[index], index as u32, step);

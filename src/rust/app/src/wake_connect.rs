@@ -4,8 +4,8 @@
 use crate::wake::{self, Wait};
 use moonlight_nx2_io::socket::{IoError, Socket};
 use moonlight_nx2_ui::{
-    model::{Host, Message},
-    presence::{self, ANSWER_TIMEOUT_MS, SUNSHINE_PORT},
+    model::{DEFAULT_PORT, Host, Message, endpoint},
+    presence::ANSWER_TIMEOUT_MS,
 };
 
 const SERVICE_LIMIT_MS: u64 = 20_000;
@@ -65,15 +65,18 @@ pub struct WakeConnect<S> {
     host: Host,
     mac: [u8; 6],
     target: Option<[u8; 4]>,
+    /// Where the PC's Sunshine answers when it is awake.
+    port: u16,
     phase: Phase<S>,
 }
 
 fn ask<S: Socket, C: Network<Socket = S>>(
     connections: &mut C,
     target: [u8; 4],
+    port: u16,
     now_ms: u64,
 ) -> Option<Question<S>> {
-    let socket = connections.connect(target, SUNSHINE_PORT).ok()?;
+    let socket = connections.connect(target, port).ok()?;
     Some(Question {
         socket,
         deadline_ms: now_ms.saturating_add(ANSWER_TIMEOUT_MS),
@@ -111,17 +114,18 @@ impl<S: Socket> WakeConnect<S> {
         force: bool,
         now_ms: u64,
     ) -> Self {
-        let target = presence::ipv4(host.address.as_str());
+        let (target, port) = endpoint(host.address.as_str()).unzip();
         let mut pending = Self {
             service,
             host,
             mac,
             target,
+            port: port.unwrap_or(DEFAULT_PORT),
             phase: Phase::Asking(None),
         };
         match target {
             Some(target) if !force => {
-                pending.phase = Phase::Asking(ask(connections, target, now_ms));
+                pending.phase = Phase::Asking(ask(connections, target, pending.port, now_ms));
             }
             Some(_) => pending.wake(connections, now_ms),
             None => {
@@ -187,7 +191,7 @@ impl<S: Socket> WakeConnect<S> {
                     wake::Step::Ask => {
                         *question = self
                             .target
-                            .and_then(|target| ask(connections, target, now_ms));
+                            .and_then(|target| ask(connections, target, self.port, now_ms));
                     }
                     wake::Step::Idle => {}
                 }

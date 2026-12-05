@@ -1,10 +1,8 @@
 //! Whether each saved PC answers on Sunshine's port, for the hosts page and Wake-on-LAN.
-//! Follows the r5-wol service: a 1 s TCP connect to 47989 says a PC is awake.
+//! Follows the r5-wol service: a 1 s TCP connect to the PC's HTTP port says it is awake.
 
 use crate::model::{Address, Host, MAX_HOSTS};
 
-/// Sunshine's HTTP port at the default port base, which the helper also assumes.
-pub const SUNSHINE_PORT: u16 = 47989;
 /// A connect that has not finished by now counts as no answer.
 pub const ANSWER_TIMEOUT_MS: u64 = 1_000;
 /// Pause between two passes over the saved PCs.
@@ -28,20 +26,6 @@ impl Presence {
             Self::Waking => Some("Waking\u{2026}"),
         }
     }
-}
-
-/// A dotted IPv4 address as bytes; names are not resolved on the console.
-pub fn ipv4(address: &str) -> Option<[u8; 4]> {
-    let mut out = [0; 4];
-    let mut parts = address.split('.');
-    for slot in &mut out {
-        let part = parts.next()?;
-        if part.is_empty() || part.len() > 3 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        *slot = part.parse().ok()?;
-    }
-    parts.next().is_none().then_some(out)
 }
 
 /// The subnet broadcast address of `address`, or the limited broadcast without a usable mask.

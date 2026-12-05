@@ -30,8 +30,8 @@ use moonlight_nx2_io::{
 };
 use moonlight_nx2_ui::{
     discover::{self, Answers},
-    model::{Address, Message, Screen},
-    presence::{Presence, SUNSHINE_PORT},
+    model::{Address, Message, Screen, endpoint},
+    presence::Presence,
     store::Files,
 };
 
@@ -90,15 +90,6 @@ pub struct Stats {
     pub media_opened: u64,
 }
 
-fn octets(address: &Address) -> Option<[u8; 4]> {
-    let mut parts = address.as_str().split('.');
-    let mut bytes = [0; 4];
-    for byte in &mut bytes {
-        *byte = parts.next()?.parse().ok()?;
-    }
-    parts.next().is_none().then_some(bytes)
-}
-
 pub enum MediaRequest {
     Open,
     Close,
@@ -113,7 +104,7 @@ pub struct Frontend<F, S: Socket + 'static> {
     forced_wake: Option<Address>,
     presence: Watch<S>,
     text: Option<Message>,
-    peer: Option<[u8; 4]>,
+    peer: Option<Address>,
     media: Vec<MediaRequest>,
     authenticated: bool,
     exit: bool,
@@ -384,8 +375,8 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
             return;
         }
         let host = self.client.bridge.model().host().copied();
-        let Some((host, address)) =
-            host.and_then(|host| octets(&host.address).map(|address| (host, address)))
+        let Some((host, service)) =
+            host.and_then(|host| endpoint(host.address.as_str()).map(|service| (host, service)))
         else {
             return self.link_failed(UNREACHABLE);
         };
@@ -393,14 +384,8 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
         let Some(mac) = host.mac else {
             return self.open_direct(connections);
         };
-        let pending = WakeConnect::start(
-            &mut Net(connections),
-            (address, SUNSHINE_PORT),
-            host,
-            mac.0,
-            force,
-            now_ms,
-        );
+        let pending =
+            WakeConnect::start(&mut Net(connections), service, host, mac.0, force, now_ms);
         if crate::render_platform::process_retired() {
             self.exit = true;
             self.client.runtime(RuntimeEvent::LinkFailed);
@@ -422,12 +407,11 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
     /// holds no certificate for it yet.
     fn open_direct<C: Connections<Socket = S>>(&mut self, connections: &mut C) {
         let pc = self.client.bridge.model().host().map(|host| host.address);
-        let address = pc.as_ref().and_then(octets);
         let link = connections
             .dialer()
             .zip(pc)
             .and_then(|(dialer, pc)| DirectLink::new(dialer, &pc, &mut self.files));
-        let (Some(pc), Some(address), Some(link)) = (pc, address, link) else {
+        let (Some(pc), Some(link)) = (pc, link) else {
             return self.link_failed(UNREACHABLE);
         };
         crate::render_platform::log(&alloc::format!(
@@ -437,7 +421,7 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
         ));
         self.message = None;
         self.control = Some(Upstream::new(link));
-        self.peer = Some(address);
+        self.peer = Some(pc);
         self.stats.opened += 1;
     }
 
@@ -458,8 +442,7 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
             self.cover_host = None;
         }
         let pc = &host.address;
-        let open =
-            self.control.is_some() && octets(pc).is_some_and(|address| self.peer == Some(address));
+        let open = self.control.is_some() && self.peer == Some(*pc);
         let mut keys = DirectKeys::load(&mut self.files).0;
         let pinned = keys.forget(pc);
         if pinned {
@@ -481,7 +464,7 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
             return false;
         };
         match &self.control {
-            Some(control) if octets(&host.address) == self.peer => control.paired(),
+            Some(control) if self.peer == Some(host.address) => control.paired(),
             _ => self.keys.server(&host.address).is_some(),
         }
     }
@@ -552,7 +535,7 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
             .is_some_and(|control| self.authenticated && !control.failed())
             .then_some(self.peer)
             .flatten();
-        if let Some(host) = linked.and_then(|peer| self.host_at(peer))
+        if let Some(host) = linked.filter(|peer| self.saved(peer))
             && self.client.bridge.model().presence(&host) != Presence::Online
         {
             self.client.set_presence(&host, Presence::Online);
@@ -573,7 +556,7 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
         );
         match seen {
             Seen::Nothing => {}
-            Seen::Answer { address, .. } if linked.is_some() && octets(&address) == linked => {}
+            Seen::Answer { address, .. } if linked == Some(address) => {}
             Seen::Answer { address, online } => {
                 let presence = if online {
                     Presence::Online
@@ -596,14 +579,13 @@ impl<F: Files + Clone, S: Socket + 'static> Frontend<F, S> {
         }
     }
 
-    fn host_at(&self, peer: [u8; 4]) -> Option<Address> {
+    fn saved(&self, address: &Address) -> bool {
         self.client
             .bridge
             .model()
             .hosts()
             .iter()
-            .map(|host| host.address)
-            .find(|address| octets(address) == Some(peer))
+            .any(|host| host.address == *address)
     }
 
     /// A new display or decoder context, as on a dock change. The network test's choice is

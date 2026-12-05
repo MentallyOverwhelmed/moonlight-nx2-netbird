@@ -30,7 +30,7 @@ use moonlight_nx2_sunshine::{
     tls,
 };
 use moonlight_nx2_ui::{
-    model::{Address, MAX_APPS},
+    model::{Address, MAX_APPS, endpoint},
     store::Files,
 };
 
@@ -316,13 +316,8 @@ fn url_encoded(text: &str) -> String {
     out
 }
 
-fn octets(address: &str) -> Option<[u8; 4]> {
-    let mut parts = address.split('.');
-    let mut bytes = [0; 4];
-    for byte in &mut bytes {
-        *byte = parts.next()?.parse().ok()?;
-    }
-    parts.next().is_none().then_some(bytes)
+fn dotted([a, b, c, d]: [u8; 4]) -> String {
+    format!("{a}.{b}.{c}.{d}")
 }
 
 fn codec(name: &str) -> Option<Codec> {
@@ -455,14 +450,18 @@ fn parse_request(payload: &[u8]) -> Result<(Job, Option<Start>, Option<Address>)
         },
         "start" => {
             let start = parse_start(root).ok_or(invalid)?;
-            let host = host.filter(|host| octets(host).is_some()).ok_or(invalid)?;
+            let host = host
+                .filter(|host| endpoint(host).is_some())
+                .ok_or(invalid)?;
             return Ok((Job::Start, Some(start), Some(Address::of(host))));
         }
         "stop" => return Ok((Job::Stop, None, None)),
         "idr" => return Ok((Job::Idr, None, None)),
         _ => return Err(("unsupported", "Unsupported operation")),
     };
-    let host = host.filter(|host| octets(host).is_some()).ok_or(invalid)?;
+    let host = host
+        .filter(|host| endpoint(host).is_some())
+        .ok_or(invalid)?;
     Ok((job, None, Some(Address::of(host))))
 }
 
@@ -483,14 +482,15 @@ fn transport_failure(error: &exchange::Error) -> Next {
 impl<D: Dial> DirectLink<D> {
     /// A link to the Sunshine host at `host`, with the keys read from `files`.
     pub fn new(dial: D, host: &Address, files: &mut impl Files) -> Option<Self> {
-        let address = octets(host.as_str())?;
+        let (address, base) = endpoint(host.as_str())?;
+        let ports = Ports { base };
         let (keys, _) = Keys::load(files);
         let identity = keys.identity(host).and_then(direct_keys::Stored::identity);
         let uuid = uuid(dial.random())?;
         Some(Self {
             dial,
             address,
-            ports: Ports::DEFAULT,
+            ports,
             host: *host,
             keys,
             identity,
@@ -501,7 +501,7 @@ impl<D: Dial> DirectLink<D> {
             active: None,
             replies: VecDeque::new(),
             cover: None,
-            https_port: Ports::DEFAULT.https(),
+            https_port: ports.https(),
             closed: false,
             apps: Vec::new(),
             live: None,
@@ -773,7 +773,7 @@ impl<D: Dial> DirectLink<D> {
         } else {
             self.ports.http()
         };
-        let request = http::get(self.host.as_str(), port, &target);
+        let request = http::get(&dotted(self.address), port, &target);
         let socket = self
             .dial
             .dial(self.address, port)
@@ -1128,8 +1128,11 @@ impl<D: Dial> DirectLink<D> {
         active.pairing = Some(pairing);
 
         let pin = core::str::from_utf8(&pin).unwrap_or("0000");
-        let [a, b, c, d] = self.address;
-        let url = format!("https://{a}.{b}.{c}.{d}:{}/pin", self.ports.web_ui());
+        let url = format!(
+            "https://{}:{}/pin",
+            dotted(self.address),
+            self.ports.web_ui()
+        );
         let event = format!(
             "{{\"event\":\"pin\",\"pin\":\"{pin}\",\"url\":{},\"timeout\":{timeout_s}}}",
             quoted(&url)

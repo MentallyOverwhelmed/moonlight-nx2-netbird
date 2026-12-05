@@ -3,8 +3,8 @@
 use crate::wake_connect::Network;
 use moonlight_nx2_io::socket::{IoError, Socket};
 use moonlight_nx2_ui::{
-    model::{Address, Host},
-    presence::{self, ANSWER_TIMEOUT_MS, Rounds, SUNSHINE_PORT},
+    model::{Address, Host, endpoint},
+    presence::{ANSWER_TIMEOUT_MS, Rounds},
 };
 
 struct Asking<S> {
@@ -76,10 +76,10 @@ impl<S: Socket> Watch<S> {
         else {
             return Seen::Nothing;
         };
-        let Some(target) = presence::ipv4(host.address.as_str()) else {
+        let Some((target, port)) = endpoint(host.address.as_str()) else {
             return Seen::Nothing;
         };
-        match connections.connect(target, SUNSHINE_PORT) {
+        match connections.connect(target, port) {
             Ok(socket) => {
                 self.asking = Some(Asking {
                     socket,
