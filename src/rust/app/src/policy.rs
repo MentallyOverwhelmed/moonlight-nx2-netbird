@@ -548,6 +548,10 @@ impl State {
                     session.judged_telemetry = None;
                     session.guard =
                         metrics::FrameRateGuard::new(session.options.fps, presented_us / 1000).ok();
+                    let aim = self
+                        .launch
+                        .as_ref()
+                        .map_or_else(Default::default, |launch| launch.preferences.bitrate_aim);
                     if let Some(policy) = self
                         .launch
                         .as_mut()
@@ -556,11 +560,12 @@ impl State {
                         policy.start_session_with_auto(
                             session.options.fps,
                             session.options.bitrate_kbps,
-                            bitrate::auto_bitrate(
+                            bitrate::aimed_bitrate(
                                 session.options.width,
                                 session.options.height,
                                 session.options.fps,
                                 session.options.codec,
+                                aim,
                             ),
                         );
                     }
@@ -869,8 +874,9 @@ fn rate_pending(session: &Session, launch: Option<&Launch>, fps: u32, reason: Re
     let mut bitrate_after = launch.and_then(|launch| launch.bitrate);
     if let Some(policy) = &mut bitrate_after {
         policy.frame_rate_overload();
+        let aim = launch.map_or_else(Default::default, |launch| launch.preferences.bitrate_aim);
         options.bitrate_kbps = bitrate::scaled_bitrate(
-            bitrate::auto_bitrate(options.width, options.height, fps, options.codec),
+            bitrate::aimed_bitrate(options.width, options.height, fps, options.codec, aim),
             policy.scale().unwrap_or(1.0),
         );
     }

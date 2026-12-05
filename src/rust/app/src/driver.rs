@@ -49,11 +49,12 @@ impl Ui for Model {
         options.fps = settings.fps();
         options.codec = settings.codec();
         if options.bitrate_auto {
-            options.bitrate_kbps = crate::bitrate::auto_bitrate(
+            options.bitrate_kbps = crate::bitrate::aimed_bitrate(
                 options.width,
                 options.height,
                 options.fps,
                 crate::service::options_of(&options).codec,
+                options.bitrate_aim,
             );
         }
         options

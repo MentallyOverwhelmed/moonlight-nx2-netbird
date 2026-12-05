@@ -7,6 +7,8 @@
 //! explicit stop and a new start through the controller's usual gates, with the start options'
 //! bitrate from [`scaled_bitrate`]. Saved settings stay Auto; the scale lives here, per launch.
 
+use moonlight_nx2_ui::settings::BitrateAim;
+
 /// Stats seconds after each session start that are not judged, for the startup keyframe burst.
 pub const WARMUP_SECONDS: u32 = 5;
 /// Rolling window of judged seconds.
@@ -71,6 +73,17 @@ pub fn auto_bitrate(width: u32, height: u32, fps: u32, codec: crate::request::Co
         1.0
     };
     (round(factor * (linear / 30.0) * share) as u32).saturating_mul(1000)
+}
+
+/// `auto_bitrate` leaned to what the settings ask Auto for.
+pub fn aimed_bitrate(
+    width: u32,
+    height: u32,
+    fps: u32,
+    codec: crate::request::Codec,
+    aim: BitrateAim,
+) -> u32 {
+    aim.apply(auto_bitrate(width, height, fps, codec), fps, height)
 }
 
 pub(crate) fn sqrt(value: f64) -> f64 {

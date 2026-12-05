@@ -8,10 +8,10 @@
 
 use core::fmt::Write;
 
-use moonlight_nx2_ui::settings::Size;
+use moonlight_nx2_ui::settings::{BitrateAim, Size};
 use moonlight_nx2_ui::text::Text;
 
-use crate::bitrate::auto_bitrate;
+use crate::bitrate::{aimed_bitrate, auto_bitrate};
 use crate::request::Codec;
 
 /// Empty requests timed for the round trip.
@@ -300,6 +300,7 @@ pub struct Wanted {
     pub fps: u32,
     pub codec: Codec,
     pub size_auto: bool,
+    pub aim: BitrateAim,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -317,7 +318,8 @@ pub struct AutoChoice {
 /// Picks the bitrate the link carries for the wanted shape. When the size was left to the
 /// link, it first picks the largest size the link carries among the wanted one and the smaller
 /// modes the decoder and display offer (`offered`). A chosen size on a link too weak for it
-/// keeps the size and is graded weak.
+/// keeps the size and is graded weak. Sizes are judged against the usual Auto table, so the
+/// aim only moves the bitrate and Quality never costs resolution.
 pub fn choose(
     quality: LinkQuality,
     wanted: Wanted,
@@ -325,6 +327,8 @@ pub fn choose(
 ) -> AutoChoice {
     let usable = quality.usable_kbps();
     let full = |shape: (u32, u32, u32)| auto_bitrate(shape.0, shape.1, shape.2, wanted.codec);
+    let aimed =
+        |shape: (u32, u32, u32)| aimed_bitrate(shape.0, shape.1, shape.2, wanted.codec, wanted.aim);
     let wanted_shape = (wanted.width, wanted.height, wanted.fps);
     let shapes = Size::largest_first()
         .filter(|size| size.1 <= wanted.height)
@@ -345,12 +349,12 @@ pub fn choose(
     }
 
     let shape = carried.unwrap_or(smallest);
-    let bitrate_kbps = full(shape)
+    let bitrate_kbps = aimed(shape)
         .min(usable / STEP_KBPS * STEP_KBPS)
         .max(FLOOR_KBPS);
     let grade = if shape != wanted_shape || carried.is_none() {
         Grade::Weak
-    } else if bitrate_kbps < full(shape) {
+    } else if bitrate_kbps < aimed(shape) {
         Grade::Fair
     } else {
         Grade::Good

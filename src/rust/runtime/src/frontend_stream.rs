@@ -227,12 +227,24 @@ impl Stream {
             client.runtime(moonlight_nx2_app::service::RuntimeEvent::MediaFailed);
             return false;
         };
+        let model = client.bridge.model();
+        let preferences = model
+            .stream_settings()
+            .stream_options(model.docked(), model.capabilities());
+        let aim = if preferences.bitrate_auto {
+            preferences.bitrate_aim.label()
+        } else {
+            "off"
+        };
         log(&format!(
-            "stream: direct {}x{}@{} {:?} packet={} encryption={:#x} audio={}ch/{}ms",
+            "stream: direct {}x{}@{} {:?} bitrate={} kbps auto={aim} packet={} encryption={:#x} audio={}ch/{}ms",
             stream.width,
             stream.height,
             stream.fps,
             stream.codec,
+            client
+                .requested_options()
+                .map_or(0, |options| options.bitrate_kbps),
             stream.packet_size,
             stream.encryption,
             stream.audio.channels,
