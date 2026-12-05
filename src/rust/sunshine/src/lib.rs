@@ -37,3 +37,44 @@ pub const HTTP_PORT: u16 = 47989;
 pub const HTTPS_PORT: u16 = 47984;
 /// The web UI where the user types the console's PIN.
 pub const WEB_UI_PORT: u16 = 47990;
+
+/// Sunshine's ports, each at a fixed offset from the HTTP port it is set up with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ports {
+    pub base: u16,
+}
+
+impl Ports {
+    pub const DEFAULT: Self = Self { base: HTTP_PORT };
+
+    pub const fn http(self) -> u16 {
+        self.base
+    }
+
+    /// Until serverinfo says otherwise.
+    pub const fn https(self) -> u16 {
+        self.base.wrapping_sub(5)
+    }
+
+    pub const fn web_ui(self) -> u16 {
+        self.base.wrapping_add(1)
+    }
+
+    /// The media ports until SETUP names them.
+    pub const fn video(self) -> u16 {
+        self.base.wrapping_add(9)
+    }
+
+    pub const fn control(self) -> u16 {
+        self.base.wrapping_add(10)
+    }
+
+    pub const fn audio(self) -> u16 {
+        self.base.wrapping_add(11)
+    }
+
+    /// When the launch reply's session URL has none.
+    pub const fn rtsp(self) -> u16 {
+        self.base.wrapping_add(21)
+    }
+}

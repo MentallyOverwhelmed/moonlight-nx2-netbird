@@ -4,14 +4,15 @@
 use alloc::{format, string::String, vec::Vec};
 
 use crate::{
+    Ports,
     http::Response,
     launch,
     stream::{Audio, Codec, Negotiated, Request, StreamKey, encryption},
 };
 
-pub const VIDEO_PORT: u16 = 47998;
-pub const CONTROL_PORT: u16 = 47999;
-pub const AUDIO_PORT: u16 = 48000;
+pub const VIDEO_PORT: u16 = Ports::DEFAULT.video();
+pub const CONTROL_PORT: u16 = Ports::DEFAULT.control();
+pub const AUDIO_PORT: u16 = Ports::DEFAULT.audio();
 /// Asked for in ANNOUNCE; video packets carry their own FEC shape.
 pub const MIN_FEC_PACKETS: u8 = 2;
 const CONTROL_STREAM: &str = "streamid=control/13/0";
@@ -153,7 +154,8 @@ fn ping_payload(response: &Response) -> Option<[u8; 16]> {
 }
 
 impl Handshake {
-    pub fn new(host: [u8; 4], port: u16, request: Request, key: StreamKey) -> Self {
+    /// RTSP at `port`; the media streams at the defaults of `ports` until SETUP names them.
+    pub fn new(host: [u8; 4], port: u16, ports: Ports, request: Request, key: StreamKey) -> Self {
         Self {
             host,
             port,
@@ -166,9 +168,9 @@ impl Handshake {
             codec: Codec::H264,
             encryption: 0,
             features: 0,
-            video_port: VIDEO_PORT,
-            audio_port: AUDIO_PORT,
-            control_port: CONTROL_PORT,
+            video_port: ports.video(),
+            audio_port: ports.audio(),
+            control_port: ports.control(),
             video_ping: None,
             audio_ping: None,
             control_connect: 0,
@@ -262,17 +264,17 @@ impl Handshake {
                 }
                 self.step = match self.step {
                     Step::SetupAudio => {
-                        self.audio_port = server_port(response, AUDIO_PORT);
+                        self.audio_port = server_port(response, self.audio_port);
                         self.audio_ping = ping_payload(response);
                         Step::SetupVideo
                     }
                     Step::SetupVideo => {
-                        self.video_port = server_port(response, VIDEO_PORT);
+                        self.video_port = server_port(response, self.video_port);
                         self.video_ping = ping_payload(response);
                         Step::SetupControl
                     }
                     _ => {
-                        self.control_port = server_port(response, CONTROL_PORT);
+                        self.control_port = server_port(response, self.control_port);
                         self.control_connect = response
                             .header("X-SS-Connect-Data")
                             .and_then(|data| data.parse().ok())
@@ -457,7 +459,7 @@ mod tests {
             key: [7; 16],
             key_id: 1,
         };
-        let mut handshake = Handshake::new([192, 168, 1, 4], 48010, request, key);
+        let mut handshake = Handshake::new([192, 168, 1, 4], 48010, Ports::DEFAULT, request, key);
         handshake.step = Step::Describe;
         handshake
     }

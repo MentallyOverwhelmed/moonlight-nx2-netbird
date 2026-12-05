@@ -9,8 +9,6 @@ use crate::{
     xml,
 };
 
-pub const DEFAULT_RTSP_PORT: u16 = 48010;
-
 /// Options the user picked that are not part of the stream shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -63,8 +61,9 @@ pub fn target(
     target
 }
 
-/// The RTSP port from the reply, after checking the host started or resumed the app.
-pub fn parse(body: &str, resume: bool) -> Result<u16, Error> {
+/// The RTSP port from the reply, after checking the host started or resumed the app; None
+/// when the session URL does not name one.
+pub fn parse(body: &str, resume: bool) -> Result<Option<u16>, Error> {
     match xml::root_status(body) {
         Some((200, _)) => {}
         Some((code, _)) => return Err(Error::Status(code)),
@@ -75,7 +74,7 @@ pub fn parse(body: &str, resume: bool) -> Result<u16, Error> {
         return Err(Error::Status(0));
     }
     let Some(url) = xml::text(body, "sessionUrl0") else {
-        return Ok(DEFAULT_RTSP_PORT);
+        return Ok(None);
     };
     let authority = url
         .strip_prefix("rtsp://")
@@ -84,7 +83,7 @@ pub fn parse(body: &str, resume: bool) -> Result<u16, Error> {
         .next()
         .unwrap_or_default();
     match authority.rsplit_once(':') {
-        Some((_, port)) => port.parse().map_err(|_| Error::Malformed),
-        None => Ok(DEFAULT_RTSP_PORT),
+        Some((_, port)) => port.parse().map(Some).map_err(|_| Error::Malformed),
+        None => Ok(None),
     }
 }

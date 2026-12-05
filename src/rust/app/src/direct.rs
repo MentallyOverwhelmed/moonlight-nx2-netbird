@@ -14,7 +14,7 @@ use moonlight_nx2_io::{
     udp::Datagram,
 };
 use moonlight_nx2_sunshine::{
-    HTTP_PORT, HTTPS_PORT, WEB_UI_PORT, apps,
+    Ports, apps,
     control::HostEvent,
     control_stream::{self, ControlStream},
     exchange::{self, Exchange},
@@ -219,6 +219,7 @@ type Parsed = Result<(Job, Option<Start>), Refusal>;
 pub struct DirectLink<D: Dial> {
     dial: D,
     address: [u8; 4],
+    ports: Ports,
     host: Address,
     keys: Keys,
     identity: Option<Identity>,
@@ -489,6 +490,7 @@ impl<D: Dial> DirectLink<D> {
         Some(Self {
             dial,
             address,
+            ports: Ports::DEFAULT,
             host: *host,
             keys,
             identity,
@@ -499,7 +501,7 @@ impl<D: Dial> DirectLink<D> {
             active: None,
             replies: VecDeque::new(),
             cover: None,
-            https_port: HTTPS_PORT,
+            https_port: Ports::DEFAULT.https(),
             closed: false,
             apps: Vec::new(),
             live: None,
@@ -766,7 +768,11 @@ impl<D: Dial> DirectLink<D> {
         } else {
             MAX_REPLY_BYTES
         };
-        let port = if secure { self.https_port } else { HTTP_PORT };
+        let port = if secure {
+            self.https_port
+        } else {
+            self.ports.http()
+        };
         let request = http::get(self.host.as_str(), port, &target);
         let socket = self
             .dial
@@ -842,7 +848,7 @@ impl<D: Dial> DirectLink<D> {
                 if info.generation().is_none_or(|generation| generation < 7) {
                     return failure("unsupported", OLD_HOST);
                 }
-                self.https_port = info.https_port;
+                self.https_port = info.https_port.unwrap_or(self.ports.https());
                 active.info = Some(info);
                 match job {
                     Job::Pair { .. } if self.paired() => Next::Call(Step::SecureInfo),
@@ -907,6 +913,7 @@ impl<D: Dial> DirectLink<D> {
             Step::Pair(_) => self.paired_step(body, files),
             Step::Launch { resume, .. } => match launch::parse(body, resume) {
                 Ok(port) => {
+                    let port = port.unwrap_or(self.ports.rtsp());
                     let active = self.active.as_mut().expect("active");
                     active.launched = !resume;
                     let (Some(start), Some(key)) = (active.start.as_ref(), active.key.clone())
@@ -916,6 +923,7 @@ impl<D: Dial> DirectLink<D> {
                     active.rtsp = Some(Handshake::new(
                         self.address,
                         port,
+                        self.ports,
                         stream_request(start, exact_rate(start.fps, self.dial.display())),
                         key,
                     ));
@@ -1120,7 +1128,8 @@ impl<D: Dial> DirectLink<D> {
         active.pairing = Some(pairing);
 
         let pin = core::str::from_utf8(&pin).unwrap_or("0000");
-        let url = format!("https://{}:{WEB_UI_PORT}/pin", self.host.as_str());
+        let [a, b, c, d] = self.address;
+        let url = format!("https://{a}.{b}.{c}.{d}:{}/pin", self.ports.web_ui());
         let event = format!(
             "{{\"event\":\"pin\",\"pin\":\"{pin}\",\"url\":{},\"timeout\":{timeout_s}}}",
             quoted(&url)
