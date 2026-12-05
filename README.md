@@ -159,6 +159,9 @@ Open **Settings** before launching a game. An app can keep its own picture optio
 
 4K streams at 60 fps and needs AV1.
 
+Wi-Fi power save is off while the app is in front, so the radio doesn't doze between
+packets. It goes back on when you leave the app or quit.
+
 ## Touch
 
 Touch works in handheld mode, with the Sunshine settings above. If the PC takes no touch,

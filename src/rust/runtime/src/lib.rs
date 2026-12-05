@@ -73,6 +73,8 @@ mod system;
 pub mod upstream;
 #[cfg(any(target_os = "none", feature = "host-renderer"))]
 pub mod video;
+#[cfg(all(target_os = "none", feature = "frontend"))]
+mod wlan;
 
 pub use moonlight_nx2_core::frame_registration;
 

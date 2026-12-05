@@ -7,8 +7,10 @@ Test build for 1.2.0. Changes since 1.1.0. Needs kaiHEN release `20261114c` or l
 - Handheld at 120 Hz the app asks the PC for 119.88 fps, so frames never queue behind the screen. Give the PC's display a 119.88 Hz mode too: at 120.00 Hz the capture repeats or skips a frame about every 8 s. A Sunshine that doesn't know the request streams 120 as before.
 - Video that arrives while the app waits for the screen or the decoder is read right away, instead of waiting for the next frame's turn.
 - Video is received on its own thread too: socket reads, decryption and reassembly leave the frame loop, about 0.3-0.4 ms a frame at Balanced and 0.65-0.8 ms at Quality.
+  - Not yet tested on the console with the thread on: restart, focus loss and long sessions.
 - Audio plays from its own thread, so a busy frame no longer starves it.
 - Controller and touch changes go to the PC as soon as the app sees them, also while it waits for the screen or the decoder, and quick presses between two frames are no longer missed. Motion alone still goes once a frame, so the waits no longer send about 110 gyro-only packets a second.
+- Wi-Fi power save is off while the app is in front, so the radio doesn't doze between packets. It goes back on when you leave the app or quit, and off again when you come back or the console wakes.
 - Sunshine on another port: add a PC as `address:port`, such as a second Sunshine instance. Find PCs keeps the port a PC advertises.
 
 ## Settings
@@ -27,6 +29,7 @@ Test build for 1.2.0. Changes since 1.1.0. Needs kaiHEN release `20261114c` or l
 - The input line shows how long input waited, `from_waits` sends and what the polls cost.
 - The stages line shows what receiving and decoding cost by unit size, and a `stream: receive thread` line the receive thread's turns, ring stalls and core.
 - A `stream: host` line each second splits jitter into the PC's capture, encode and send, from Sunshine's frame headers.
+- `wlan:` lines each time power save is set, with the result and how long it took.
 - The stream open line shows the requested bitrate and Auto's aim, and the direct line `fps_x100`.
 
 # moonlight-nx2 1.1.0

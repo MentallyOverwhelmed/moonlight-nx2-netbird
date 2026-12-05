@@ -27,6 +27,7 @@
 - Optimise game settings: the PC display follows the stream's size and rate
 - Stream info badge and frame counter, with a latency breakdown in Full stats
 - A warning when the network can't keep up
+- Wi-Fi power save off while the app is in front, back on when you leave
 
 ## Audio
 - Stereo audio on the console's hardware decoder

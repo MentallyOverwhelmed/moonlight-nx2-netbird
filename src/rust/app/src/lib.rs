@@ -46,5 +46,6 @@ pub mod video_thread;
 pub mod virtual_pad;
 pub mod wake;
 pub mod wake_connect;
+pub mod wlan_power;
 
 pub use moonlight_nx2_sunshine as sunshine;
