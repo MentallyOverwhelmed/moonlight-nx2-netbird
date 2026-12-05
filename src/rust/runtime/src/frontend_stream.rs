@@ -535,8 +535,9 @@ impl Stream {
                 let queue_us =
                     crate::stream_stats::latest().map_or(0, |stats| stats.receive_mean_us);
                 log(&format!(
-                    "stream: {stages} {} queue mean us={queue_us}",
-                    arrivals.socket_text()
+                    "stream: {stages} {} queue mean us={queue_us} {}",
+                    arrivals.socket_text(),
+                    arrivals.receive_text()
                 ))
             }
             None => log(&format!("stream: {stages}")),

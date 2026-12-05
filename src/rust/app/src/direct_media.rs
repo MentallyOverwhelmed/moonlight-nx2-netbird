@@ -63,6 +63,26 @@ impl Arrivals {
             .saturating_add(u32::try_from(completed).unwrap_or(u32::MAX));
     }
 
+    /// A pump's time on the main loop: `recv_us` in the socket's receive calls, `commit_us`
+    /// decrypting and reassembling the `packets` they gave, `pump_us` in all.
+    pub fn received(
+        &mut self,
+        pump_us: u64,
+        recv_us: u64,
+        commit_us: u64,
+        calls: u32,
+        packets: u32,
+    ) {
+        let window = &mut self.window;
+        if packets != 0 {
+            window.receive.add(pump_us);
+        }
+        window.recv_us += recv_us;
+        window.commit_us += commit_us;
+        window.recv_calls = window.recv_calls.saturating_add(calls);
+        window.burst_max = window.burst_max.max(packets);
+    }
+
     /// The socket was read empty at `now_us`.
     pub fn drained(&mut self, now_us: u64) {
         self.empty_us = Some(now_us);
@@ -105,6 +125,13 @@ pub struct ArrivalWindow {
     /// packet that completed a unit.
     pub start: Waits,
     pub done: Waits,
+    /// Pumps that read packets, by their whole time.
+    pub receive: Waits,
+    pub recv_us: u64,
+    pub commit_us: u64,
+    pub recv_calls: u32,
+    /// The most packets one pump read.
+    pub burst_max: u32,
     gaps: u32,
     gap_sum_us: u64,
     gap_squares: u64,
@@ -159,6 +186,18 @@ impl ArrivalWindow {
             host.arrival.sd(),
             host.arrival.range(),
             host.after_processing.sd()
+        )
+    }
+
+    /// The second's main-loop receive cost, for the stages log line.
+    pub fn receive_text(&self) -> String {
+        format!(
+            "receive={} recv_us={} commit_us={} recv_calls={} burst_max={}",
+            self.receive.text(),
+            self.recv_us,
+            self.commit_us,
+            self.recv_calls,
+            self.burst_max
         )
     }
 
@@ -269,6 +308,10 @@ impl Refusals {
     }
 }
 
+fn elapsed_us(from: Option<u64>, to: Option<u64>) -> u64 {
+    from.zip(to).map_or(0, |(from, to)| to.saturating_sub(from))
+}
+
 fn connected<U: Datagram>(
     socket: &mut U,
     done: &mut bool,
@@ -344,11 +387,20 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
         }
         let before = self.receiver.stats();
         let mut drained = false;
+        let pump_start = self.socket.now_us();
+        let (mut recv_us, mut commit_us, mut calls, mut packets) = (0, 0, 0, 0);
         for _ in 0..VIDEO_DATAGRAMS_PER_PUMP {
-            match self.socket.recv(self.receiver.buffer()) {
+            let call_start = self.socket.now_us();
+            let result = self.socket.recv(self.receiver.buffer());
+            let call_end = self.socket.now_us();
+            recv_us += elapsed_us(call_start, call_end);
+            calls += 1;
+            match result {
                 Ok(length) => {
                     self.refusals.received();
                     self.receiver.commit(length, now_us, &mut self.events);
+                    commit_us += elapsed_us(call_end, self.socket.now_us());
+                    packets += 1;
                 }
                 Err(error) if error.is_retry() => {
                     drained = true;
@@ -360,6 +412,9 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
                 Err(_) => break,
             }
         }
+        let pump_us = elapsed_us(pump_start, self.socket.now_us());
+        self.arrivals
+            .received(pump_us, recv_us, commit_us, calls, packets);
         let after = self.receiver.stats();
         self.arrivals.pumped(
             now_us,

@@ -215,6 +215,7 @@ pub struct SdkVideo {
     busy_submits: u64,
     /// Submission times of the units not yet seen decoded, oldest first.
     in_flight: [u64; UNITS],
+    in_flight_bytes: [usize; UNITS],
     in_flight_count: usize,
     queue: DecoderQueue,
 }
@@ -258,6 +259,7 @@ impl SdkVideo {
             microseconds_reported: false,
             busy_submits: 0,
             in_flight: [0; UNITS],
+            in_flight_bytes: [0; UNITS],
             in_flight_count: 0,
             queue: DecoderQueue::default(),
         }
@@ -267,12 +269,14 @@ impl SdkVideo {
         self.sdk_object
     }
 
-    fn submitted_at(&mut self, now_ns: u64) {
+    fn submitted_at(&mut self, now_ns: u64, bytes: usize) {
         if self.in_flight_count == UNITS {
             self.in_flight.rotate_left(1);
+            self.in_flight_bytes.rotate_left(1);
             self.in_flight_count -= 1;
         }
         self.in_flight[self.in_flight_count] = now_ns;
+        self.in_flight_bytes[self.in_flight_count] = bytes;
         self.in_flight_count += 1;
     }
 
@@ -284,7 +288,9 @@ impl SdkVideo {
         let submitted_ns = self.in_flight[0];
         let started_ns = self.queue.start(submitted_ns, now_ns);
         stream_stats::decoded(submitted_ns, started_ns, now_ns);
+        stream_stats::decoded_unit(self.in_flight_bytes[0], now_ns.saturating_sub(started_ns));
         self.in_flight.rotate_left(1);
+        self.in_flight_bytes.rotate_left(1);
         self.in_flight_count -= 1;
     }
 
@@ -539,7 +545,7 @@ impl Backend for SdkVideo {
         }
         check("submit", result)?;
         stream_stats::decoder(DecoderEvent::Submit);
-        self.submitted_at(unsafe { sdk::moonlightNowNs() });
+        self.submitted_at(unsafe { sdk::moonlightNowNs() }, bytes.len());
         self.submitted.rotate_left(1);
         self.submitted[UNITS - 1] = pts_us;
         Ok(())

@@ -413,6 +413,36 @@ pub fn decoded(submitted_ns: u64, started_ns: u64, decoded_ns: u64) {
     add(&SERVICE_SUM_US, &SERVICE_MAX_US, started_ns, decoded_ns);
 }
 
+static UNIT_BYTES_SUM: AtomicU64 = AtomicU64::new(0);
+static UNIT_BYTES_MAX: AtomicU32 = AtomicU32::new(0);
+static LARGEST_SERVICE_US: AtomicU32 = AtomicU32::new(0);
+static SMALL_SERVICE_SUM_US: AtomicU64 = AtomicU64::new(0);
+static SMALL_UNITS: AtomicU32 = AtomicU32::new(0);
+static LARGE_SERVICE_SUM_US: AtomicU64 = AtomicU64::new(0);
+static LARGE_UNITS: AtomicU32 = AtomicU32::new(0);
+/// Units from this size count as large for `service_large`: Quality averages about 48 KB a
+/// unit, Balanced 16 KB.
+const LARGE_UNIT_BYTES: usize = 32 << 10;
+
+/// A decoded unit's size and how long the decoder spent on it, to tell whether its time
+/// grows with the bits.
+pub fn decoded_unit(bytes: usize, service_ns: u64) {
+    let bytes32 = u32::try_from(bytes).unwrap_or(u32::MAX);
+    let service_us = u32::try_from(service_ns / 1000).unwrap_or(u32::MAX);
+    UNIT_BYTES_SUM.fetch_add(u64::from(bytes32), Ordering::Relaxed);
+    if bytes32 >= UNIT_BYTES_MAX.load(Ordering::Relaxed) {
+        UNIT_BYTES_MAX.store(bytes32, Ordering::Relaxed);
+        LARGEST_SERVICE_US.store(service_us, Ordering::Relaxed);
+    }
+    let (sum, count) = if bytes >= LARGE_UNIT_BYTES {
+        (&LARGE_SERVICE_SUM_US, &LARGE_UNITS)
+    } else {
+        (&SMALL_SERVICE_SUM_US, &SMALL_UNITS)
+    };
+    sum.fetch_add(u64::from(service_us), Ordering::Relaxed);
+    count.fetch_add(1, Ordering::Relaxed);
+}
+
 /// How many units the decoder holds right after one went in, the new one included.
 pub fn in_flight(units: usize) {
     let units = u32::try_from(units).unwrap_or(u32::MAX);
@@ -439,6 +469,22 @@ pub fn take_decoder_text() -> Option<String> {
     let depth_count = IN_FLIGHT_COUNT.swap(0, Ordering::Relaxed);
     let depth_max = IN_FLIGHT_MAX.swap(0, Ordering::Relaxed);
     let depth_x10 = (depth_sum * 10).checked_div(depth_count).unwrap_or(0);
+    let unit_mean = UNIT_BYTES_SUM
+        .swap(0, Ordering::Relaxed)
+        .checked_div(u64::from(frames))
+        .unwrap_or(0);
+    let unit_max = UNIT_BYTES_MAX.swap(0, Ordering::Relaxed);
+    let largest_us = LARGEST_SERVICE_US.swap(0, Ordering::Relaxed);
+    let by_size = |sum: &AtomicU64, count: &AtomicU32| {
+        let count = count.swap(0, Ordering::Relaxed);
+        let mean = sum
+            .swap(0, Ordering::Relaxed)
+            .checked_div(u64::from(count))
+            .unwrap_or(0);
+        format!("{count}x{mean}")
+    };
+    let small = by_size(&SMALL_SERVICE_SUM_US, &SMALL_UNITS);
+    let large = by_size(&LARGE_SERVICE_SUM_US, &LARGE_UNITS);
     let path = if DECODER_SDK.load(Ordering::Relaxed) {
         "Sdk"
     } else {
@@ -446,7 +492,7 @@ pub fn take_decoder_text() -> Option<String> {
     };
     (submits + busy + frames + errors != 0).then(|| {
         format!(
-            "decoder path={path} submits={submits} busy={busy} frames={frames} errors={errors} decode mean/max us={decode} wait mean/max us={wait} service mean/max us={service} in_flight mean/max={}.{}/{depth_max}",
+            "decoder path={path} submits={submits} busy={busy} frames={frames} errors={errors} decode mean/max us={decode} wait mean/max us={wait} service mean/max us={service} in_flight mean/max={}.{}/{depth_max} unit_bytes mean/max={unit_mean}/{unit_max} largest_service_us={largest_us} service_small={small} service_large={large}",
             depth_x10 / 10,
             depth_x10 % 10
         )
