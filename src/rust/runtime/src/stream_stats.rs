@@ -91,6 +91,7 @@ pub fn clear() {
     SENT_AGE.take();
     SEND_GAP.take();
     SENT_WAITING.store(0, Ordering::Relaxed);
+    take_poll_text();
     LAST_SENT_NS.store(0, Ordering::Relaxed);
     take_host_mean_us();
     take_stages();
@@ -137,6 +138,42 @@ static SENT_AGE: StageTotal = StageTotal::new();
 static SEND_GAP: StageTotal = StageTotal::new();
 static LAST_SENT_NS: AtomicU64 = AtomicU64::new(0);
 static SENT_WAITING: AtomicU32 = AtomicU32::new(0);
+static CHECK_SUM_NS: AtomicU64 = AtomicU64::new(0);
+static CHECK_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static CHECKS: AtomicU32 = AtomicU32::new(0);
+static WAIT_READ: StageTotal = StageTotal::new();
+static WAIT_RECORD: StageTotal = StageTotal::new();
+
+/// One input poll from a wait slice: `read_ns` checking HID and, when it was fresh, reading
+/// it; `record_ns` recording and sending that read, None when HID had nothing new.
+pub fn wait_poll(read_ns: u64, record_ns: Option<u64>) {
+    match record_ns {
+        None => {
+            CHECK_SUM_NS.fetch_add(read_ns, Ordering::Relaxed);
+            CHECK_MAX_NS.fetch_max(read_ns, Ordering::Relaxed);
+            CHECKS.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(record_ns) => {
+            WAIT_READ.add(read_ns);
+            WAIT_RECORD.add(record_ns);
+        }
+    }
+}
+
+/// The wait polls' cost since the last call, for the input line.
+fn take_poll_text() -> String {
+    let checks = CHECKS.swap(0, Ordering::Relaxed);
+    let check_sum = CHECK_SUM_NS.swap(0, Ordering::Relaxed);
+    let check_max = CHECK_MAX_NS.swap(0, Ordering::Relaxed);
+    let check_mean = check_sum.checked_div(u64::from(checks)).unwrap_or(0);
+    let (reads, read_mean, read_max) = WAIT_READ.take();
+    let (records, record_mean, record_max) = WAIT_RECORD.take();
+    let total_us =
+        check_sum / 1000 + u64::from(reads) * read_mean + u64::from(records) * record_mean;
+    format!(
+        "poll_us={total_us} checks={checks} check_ns mean/max={check_mean}/{check_max} reads={reads}x{read_mean}/{read_max} records={records}x{record_mean}/{record_max}"
+    )
+}
 
 /// The `stream: input` figures since the last call: how far apart the loop sampled input,
 /// how old a sample was when sent, how far apart sends were, and what HID wrote on the
@@ -147,7 +184,8 @@ pub fn take_input_text(hid_updates: u32, unseen: u32) -> String {
     let (_, send_mean, send_max) = SEND_GAP.take();
     let waiting = SENT_WAITING.swap(0, Ordering::Relaxed);
     format!(
-        "input samples={samples} sample_gap mean/max us={gap_mean}/{gap_max} sent={sent} from_waits={waiting} age mean/max us={age_mean}/{age_max} send_gap mean/max us={send_mean}/{send_max} hid_updates={hid_updates} unseen={unseen}"
+        "input samples={samples} sample_gap mean/max us={gap_mean}/{gap_max} sent={sent} from_waits={waiting} age mean/max us={age_mean}/{age_max} send_gap mean/max us={send_mean}/{send_max} hid_updates={hid_updates} unseen={unseen} {}",
+        take_poll_text()
     )
 }
 

@@ -82,10 +82,16 @@ impl<F: Files + Clone> WaitInput<'_, F> {
         if self.client.session_epoch() != Some(self.epoch) || !self.client.allow_input() {
             return;
         }
-        if let Some(input) = self.fresh.read_fresh() {
-            let now_ms = crate::render_platform::now_ns() / 1_000_000;
-            record_input(self.outbox, self.client, &input, now_ms, true);
-        }
+        let start_ns = crate::render_platform::now_ns();
+        let fresh = self.fresh.read_fresh();
+        let read_ns = crate::render_platform::now_ns();
+        let Some(input) = fresh else {
+            crate::stream_stats::wait_poll(read_ns - start_ns, None);
+            return;
+        };
+        record_input(self.outbox, self.client, &input, read_ns / 1_000_000, true);
+        let recorded_ns = crate::render_platform::now_ns();
+        crate::stream_stats::wait_poll(read_ns - start_ns, Some(recorded_ns - read_ns));
     }
 }
 
