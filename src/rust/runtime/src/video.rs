@@ -1183,6 +1183,10 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 0
             }
             false => {
+                let error_ns = self.pacer.error_ns(now_ns);
+                if error_ns.unsigned_abs() > self.pacer.period_ns() / 2 {
+                    stream_stats::off_tick(error_ns < 0);
+                }
                 let refresh_ns = stream_stats::frame_ns().unwrap_or(self.frame_ns);
                 self.pacer.hold(now_ns, refresh_ns)
             }

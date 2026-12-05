@@ -318,4 +318,13 @@ impl Pacer {
     pub fn period_ns(&self) -> u64 {
         self.period_ns
     }
+
+    /// How far a frame in hand at `now_ns` is from its tick, negative when early; 0 before the
+    /// first.
+    pub fn error_ns(&self, now_ns: u64) -> i64 {
+        match self.tick_ns {
+            0 => 0,
+            tick_ns => now_ns as i64 - tick_ns as i64,
+        }
+    }
 }

@@ -468,6 +468,8 @@ static PACER: AtomicBool = AtomicBool::new(false);
 static HOLDS: AtomicU32 = AtomicU32::new(0);
 static HOLD_SUM_US: AtomicU64 = AtomicU64::new(0);
 static HOLD_MAX_US: AtomicU32 = AtomicU32::new(0);
+static PACER_EARLY: AtomicU32 = AtomicU32::new(0);
+static PACER_LATE: AtomicU32 = AtomicU32::new(0);
 
 /// An acquire that had to wait returns at a refresh: the reference for frame phases.
 const VBLANK_WAIT_NS: u64 = 500_000;
@@ -488,6 +490,14 @@ pub fn set_pacer(pacer: bool) {
 
 pub fn pacer() -> bool {
     PACER.load(Ordering::Relaxed)
+}
+
+/// A frame Smooth motion found over half a period from its tick, early or late.
+pub fn off_tick(early: bool) {
+    match early {
+        true => PACER_EARLY.fetch_add(1, Ordering::Relaxed),
+        false => PACER_LATE.fetch_add(1, Ordering::Relaxed),
+    };
 }
 
 /// A frame Smooth motion held before its present, 0 when shown at once.
@@ -559,7 +569,7 @@ pub fn take_pacing_text() -> String {
     let holds = HOLDS.swap(0, Ordering::Relaxed);
     let hold_sum_us = HOLD_SUM_US.swap(0, Ordering::Relaxed);
     format!(
-        "pacing vrr={} pacer={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={} hold mean/max us={}/{}",
+        "pacing vrr={} pacer={} late={} discarded={} late_gap_ms mean/min/max={}/{}/{} ready_quarter={}/{}/{}/{} parked mean/max us={}/{} parked_frames={} present_gap sd/max us={}/{} gaps_over={} hold mean/max us={}/{} off_tick early/late={}/{}",
         vrr(),
         pacer(),
         SHOWN_LATE.swap(0, Ordering::Relaxed),
@@ -578,7 +588,9 @@ pub fn take_pacing_text() -> String {
         window.gap_max_us,
         window.gaps_over,
         hold_sum_us.checked_div(u64::from(holds)).unwrap_or(0),
-        HOLD_MAX_US.swap(0, Ordering::Relaxed)
+        HOLD_MAX_US.swap(0, Ordering::Relaxed),
+        PACER_EARLY.swap(0, Ordering::Relaxed),
+        PACER_LATE.swap(0, Ordering::Relaxed)
     )
 }
 
