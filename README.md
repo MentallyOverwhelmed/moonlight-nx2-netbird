@@ -151,8 +151,11 @@ Open **Settings** before launching a game. An app can keep its own picture optio
 | Rumble | On / Off |
 | Rumble strength | Strength of the controller vibration |
 | Button layout | Xbox (by position) or Nintendo (by label) |
+| Joy-Con mouse | Off, Right or Left: that Joy-Con laid on a table moves the PC mouse |
+| Mouse sensitivity | How fast the Joy-Con mouse moves |
 | Virtual gamepad | On-screen controls in handheld mode, also in the stream menu |
 | Gamepad opacity | How strongly the on-screen controls show, 20–80 % |
+| Power | Auto, Battery saver or Performance; Auto keeps full clocks docked and saves battery handheld |
 
 4K streams at 60 fps and needs AV1.
 
