@@ -121,6 +121,73 @@ pub struct Stats {
     pub idr_requests: u64,
 }
 
+/// What Sunshine said about the frames completed in a window: its processing time from the
+/// frame header, and how each frame's arrival moved against its 90 kHz capture timestamp.
+/// The offset's absolute value is meaningless, as the two clocks differ; only its spread is
+/// kept, relative to the window's first frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostWindow {
+    pub frames: u32,
+    /// Frames whose header carried a processing time; Sunshine sends 0 when it has none.
+    pub timed: u32,
+    processing_sum: u64,
+    /// Tenths of a ms.
+    pub processing_max: u16,
+    /// Frames with the same RTP timestamp as the one before.
+    pub same_timestamp: u32,
+    base_us: i64,
+    offset_sum: i64,
+    offset_squares: u64,
+    offset_min: i64,
+    offset_max: i64,
+}
+
+impl HostWindow {
+    fn frame(&mut self, processing: u16, received_us: u64, pts_us: u64, repeated: bool) {
+        let offset = received_us as i64 - pts_us as i64;
+        if self.frames == 0 {
+            self.base_us = offset;
+        }
+        let offset = offset - self.base_us;
+        self.frames = self.frames.saturating_add(1);
+        self.same_timestamp += u32::from(repeated);
+        if processing != 0 {
+            self.timed += 1;
+            self.processing_sum += u64::from(processing);
+            self.processing_max = self.processing_max.max(processing);
+        }
+        self.offset_sum += offset;
+        self.offset_squares = self
+            .offset_squares
+            .saturating_add(offset.unsigned_abs().saturating_mul(offset.unsigned_abs()));
+        self.offset_min = self.offset_min.min(offset);
+        self.offset_max = self.offset_max.max(offset);
+    }
+
+    /// Mean processing time in tenths of a ms, over the frames that carried one.
+    pub fn processing_mean(&self) -> u64 {
+        self.processing_sum
+            .checked_div(u64::from(self.timed))
+            .unwrap_or(0)
+    }
+
+    /// The spread of arrival minus capture timestamp, 0 without frames.
+    pub fn offset_sd_us(&self) -> u64 {
+        let frames = i64::from(self.frames);
+        let Some(mean) = self.offset_sum.checked_div(frames) else {
+            return 0;
+        };
+        (self.offset_squares / frames as u64)
+            .saturating_sub(mean.unsigned_abs() * mean.unsigned_abs())
+            .isqrt()
+    }
+
+    /// Largest minus smallest offset in the window.
+    pub fn offset_range_us(&self) -> u64 {
+        self.offset_max.abs_diff(self.offset_min)
+    }
+}
+
 /// One complete access unit, borrowed until `release`.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
@@ -725,6 +792,11 @@ impl Receiver {
     pub fn stats(&self) -> Stats {
         self.stats
     }
+
+    /// The host window since the last call.
+    pub fn take_host(&mut self) -> HostWindow {
+        core::mem::take(&mut self.depack.host)
+    }
 }
 
 enum Recovery {
@@ -753,6 +825,8 @@ struct Depacketizer {
     last_payload_length: u16,
     host_latency: u16,
     timestamp: u32,
+    last_timestamp: Option<u32>,
+    host: HostWindow,
 }
 
 impl Depacketizer {
@@ -767,6 +841,8 @@ impl Depacketizer {
             last_payload_length: 0,
             host_latency: 0,
             timestamp: 0,
+            last_timestamp: None,
+            host: HostWindow::default(),
         }
     }
 
@@ -949,6 +1025,10 @@ impl Depacketizer {
                 }
             }
             self.waiting_for_idr = false;
+            let repeated = self.last_timestamp == Some(self.timestamp);
+            self.last_timestamp = Some(self.timestamp);
+            self.host
+                .frame(self.host_latency, now_us, meta.pts_us, repeated);
             stats.frames += 1;
             stats.keyframes += u64::from(self.keyframe);
         }

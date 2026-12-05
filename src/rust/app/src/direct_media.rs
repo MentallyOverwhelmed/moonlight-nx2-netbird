@@ -109,6 +109,8 @@ pub struct ArrivalWindow {
     gap_sum_us: u64,
     gap_squares: u64,
     pub gap_max_us: u64,
+    /// Filled in when the window is taken.
+    pub host: video::HostWindow,
 }
 
 impl ArrivalWindow {
@@ -136,6 +138,25 @@ impl ArrivalWindow {
             "socket_start={} socket_done={}",
             self.start.text(),
             self.done.text()
+        )
+    }
+
+    /// The `stream: host` line. Processing is what Sunshine reports per frame, in ms;
+    /// arrival is taken when a pump reads the packet, so the main loop's read time is in its
+    /// spread too.
+    pub fn host_text(&self) -> String {
+        let host = &self.host;
+        let tenths = |value: u64| format!("{}.{}", value / 10, value % 10);
+        format!(
+            "stream: host frames={} processing mean/max ms={}/{} untimed={} \
+             arrival_vs_capture sd/range us={}/{} same_timestamp={}",
+            host.frames,
+            tenths(host.processing_mean()),
+            tenths(u64::from(host.processing_max)),
+            host.frames - host.timed,
+            host.offset_sd_us(),
+            host.offset_range_us(),
+            host.same_timestamp
         )
     }
 
@@ -410,7 +431,9 @@ impl<U: Datagram, E: video::Events> VideoChannel for DirectVideo<U, E> {
     }
 
     fn take_arrivals(&mut self) -> Option<ArrivalWindow> {
-        Some(self.arrivals.take())
+        let mut window = self.arrivals.take();
+        window.host = self.receiver.take_host();
+        Some(window)
     }
 
     fn listen_video(&mut self, now_ms: u64) {

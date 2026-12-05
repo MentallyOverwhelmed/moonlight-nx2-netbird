@@ -560,6 +560,9 @@ impl Stream {
                 Some(arrivals) => log(&format!("{line} {}", arrivals.units_text())),
                 None => log(&line),
             }
+            if let Some(arrivals) = arrivals {
+                log(&arrivals.host_text());
+            }
         }
         let (hid_updates, unseen) = crate::hid::take_pad_watch();
         log(&format!(
