@@ -518,8 +518,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 self.stats.accepted_units += 1;
                 self.stats.accepted_bytes += bytes.len() as u64;
                 if stream_stats::vrr() {
-                    let parked = self.ready_ns.is_some() && self.decoder.pending_units() >= 2;
-                    self.standing.unit(parked);
+                    self.standing.unit(self.decoder.pending_units() >= 2);
                 }
                 stream_stats::in_flight(self.decoder.pending_units());
                 Ok(())
@@ -1204,7 +1203,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// burst leaves is worked off too.
     /// With VRR a turn waits for its frame instead of for the refresh, so a frame that waited
     /// a refresh is the normal case at the display's rate. There `Standing` says when units
-    /// keep finding a finished frame waiting in the decoder.
+    /// keep going into a decoder that still holds the one before.
     fn backed_up(&mut self, vrr: bool) -> bool {
         if vrr {
             let behind = self.kept.is_some() || self.decoder.pending_units() != 0;
