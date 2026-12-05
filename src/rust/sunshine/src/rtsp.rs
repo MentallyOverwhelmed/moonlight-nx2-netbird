@@ -373,9 +373,11 @@ impl Handshake {
             String::from("x-nv-general.useReliableUdp:13"),
             String::from("x-nv-ri.useControlChannel:1"),
         ];
+        let exact = (request.fps_x100 != 0)
+            .then(|| format!("x-nv-video[0].clientRefreshRateX100:{}", request.fps_x100));
         let mut sdp =
             format!("v=0\r\no=android 0 14 IN IPv4 {host}\r\ns=NVIDIA Streaming Client\r\n");
-        for line in lines {
+        for line in lines.into_iter().chain(exact) {
             sdp.push_str("a=");
             sdp.push_str(&line);
             sdp.push_str(" \r\n");
@@ -405,6 +407,7 @@ impl Handshake {
             width: self.request.width,
             height: self.request.height,
             fps: self.request.fps,
+            fps_x100: self.request.fps_x100,
             hdr: self.request.hdr,
             packet_size: self.request.packet_size,
             min_fec_packets: MIN_FEC_PACKETS,
@@ -442,6 +445,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 120,
+            fps_x100: 0,
             bitrate_kbps: 40_000,
             packet_size: 1392,
             codecs,

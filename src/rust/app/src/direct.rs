@@ -1206,6 +1206,7 @@ fn stream_request(start: &Start) -> StreamRequest {
         width: start.width,
         height: start.height,
         fps: start.fps,
+        fps_x100: 0,
         bitrate_kbps: start.bitrate_kbps,
         packet_size: PACKET_SIZE,
         codecs: codecs(start.codec),

@@ -45,6 +45,9 @@ pub struct Request {
     pub width: u16,
     pub height: u16,
     pub fps: u16,
+    /// The exact rate as `clientRefreshRateX100`, such as 11988 for 120000/1001 fps; 0 keeps
+    /// `fps`. Sunshine times its capture by it when it is within 1 % of `fps`.
+    pub fps_x100: u32,
     pub bitrate_kbps: u32,
     /// Video RTP payload bytes per packet, without the IP and UDP headers.
     pub packet_size: u16,
@@ -70,6 +73,12 @@ pub struct Audio {
     pub mapping: [u8; 8],
 }
 
+/// `fps` slowed by 1000/1001, as NTSC rates are, in `clientRefreshRateX100` units: 11988 for
+/// 120 fps. Sunshine turns multiples of 2997 back into an exact fraction over 1001.
+pub fn ntsc_x100(fps: u16) -> u32 {
+    u32::from(fps) * 100_000 / 1001
+}
+
 /// Everything the media path needs once PLAY succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Negotiated {
@@ -89,6 +98,8 @@ pub struct Negotiated {
     pub width: u16,
     pub height: u16,
     pub fps: u16,
+    /// What the request asked for as `fps_x100`; 0 for `fps` itself.
+    pub fps_x100: u32,
     pub hdr: bool,
     pub packet_size: u16,
     /// What ANNOUNCE asked; the per-frame FEC shape travels in each video packet header.
