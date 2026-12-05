@@ -20,6 +20,7 @@
 - Automatic, 720p or 1080p; 1440p and 4K when docked (4K at 60 fps)
 - The stream switches resolution when you dock or undock
 - Bitrate from a network test, or 5–150 Mbps
+- Auto bitrate leans to Quality, Balanced or Speed
 - Optimise game settings: the PC display follows the stream's size and rate
 - Stream info badge and frame counter, with a latency breakdown in Full stats
 - A warning when the network can't keep up

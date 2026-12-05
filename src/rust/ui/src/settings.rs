@@ -38,10 +38,11 @@ pub enum Setting {
     VirtualPad,
     PadOpacity,
     Power,
+    AutoBitrate,
 }
 
 impl Setting {
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
     pub const ALL: [Setting; Self::COUNT] = [
         Setting::Size,
         Setting::Fps,
@@ -63,6 +64,7 @@ impl Setting {
         Setting::VirtualPad,
         Setting::PadOpacity,
         Setting::Power,
+        Setting::AutoBitrate,
     ];
 
     pub fn from_index(index: usize) -> Option<Self> {
@@ -81,9 +83,13 @@ impl Setting {
     /// console, in that order.
     pub fn category(self) -> u8 {
         match self {
-            Self::Size | Self::Fps | Self::Bitrate | Self::Codec | Self::Optimise | Self::Power => {
-                0
-            }
+            Self::Size
+            | Self::Fps
+            | Self::Bitrate
+            | Self::AutoBitrate
+            | Self::Codec
+            | Self::Optimise
+            | Self::Power => 0,
             Self::HostAudio => 1,
             Self::MenuChord
             | Self::TouchMouse
@@ -104,6 +110,7 @@ impl Setting {
             Self::Size => "Resolution of the stream",
             Self::Fps => "Frames per second the PC sends",
             Self::Bitrate => "Auto picks only the bitrate from the network test",
+            Self::AutoBitrate => "Quality is sharper, Speed is lighter on the network",
             Self::Codec => "AV1 looks better at the same bitrate, H.264 is the fallback",
             Self::Optimise => "Let the PC adjust game settings for the stream",
             Self::HostAudio => "Also play the sound on the PC",
@@ -140,6 +147,45 @@ pub enum ButtonLayout {
     Xbox,
     Nintendo,
 }
+
+/// What Auto bitrate leans to: a sharper picture, the usual table, or a lighter stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BitrateAim {
+    Quality,
+    #[default]
+    Balanced,
+    Speed,
+}
+
+impl BitrateAim {
+    pub fn label(self) -> &'static str {
+        AIMS[self as usize].2
+    }
+
+    /// Auto's usual `balanced_kbps` for a stream `height` lines tall at `fps`, in whole Mbps.
+    /// Quality triples it, but keeps an average frame within a sixteenth of the largest unit
+    /// the decoder takes, so keyframes have room. Speed takes 60 %.
+    pub fn apply(self, balanced_kbps: u32, fps: u32, height: u32) -> u32 {
+        let mbps = |kbps: u32| kbps / 1000 * 1000;
+        match self {
+            Self::Quality => {
+                let frame_bits = input_max(height) / KEYFRAME_ROOM * 8;
+                let budget = u64::from(fps) * frame_bits / 1000;
+                let budget = u32::try_from(budget).unwrap_or(u32::MAX);
+                mbps(balanced_kbps.saturating_mul(3).min(budget)).max(balanced_kbps)
+            }
+            Self::Balanced => balanced_kbps,
+            Self::Speed => mbps(balanced_kbps.saturating_mul(3) / 5 + 500).max(1000),
+        }
+    }
+}
+
+/// The decoder's largest unit, as `core::decoder::input_max` gives it for a stream this tall.
+fn input_max(height: u32) -> u64 {
+    if height > 1080 { 4 << 20 } else { 1 << 20 }
+}
+
+const KEYFRAME_ROOM: u64 = 16;
 
 /// Which of player 1's Joy-Con is the PC mouse, read from its optical sensor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,6 +346,7 @@ enum RowKind {
     Sensitivity,
     Opacity,
     Power,
+    Aim,
 }
 
 struct Row {
@@ -366,7 +413,26 @@ const ROWS: [Row; Setting::COUNT] = [
     row("virtualPad", "Virtual gamepad", RowKind::Toggle, 2, 0),
     row("padOpacity", "Gamepad opacity", RowKind::Opacity, 5, 2),
     row("power", "Power", RowKind::Power, 3, POWER_AUTO),
+    row(
+        "autoBitrate",
+        "Auto bitrate",
+        RowKind::Aim,
+        3,
+        BitrateAim::Balanced as u8,
+    ),
 ];
+
+/// The order rows are listed in on the Settings page: Auto bitrate sits under Bitrate.
+pub const LISTED: [Setting; Setting::COUNT] = {
+    let mut listed = Setting::ALL;
+    let mut i = Setting::COUNT - 1;
+    while i > Setting::Bitrate as usize + 1 {
+        listed[i] = listed[i - 1];
+        i -= 1;
+    }
+    listed[i] = Setting::AutoBitrate;
+    listed
+};
 
 const STRENGTHS: [u32; 5] = [0, 25, 50, 75, 100];
 const LAYOUTS: [(ButtonLayout, &str, &str); 2] = [
@@ -380,6 +446,11 @@ const SIDES: [(MouseSide, &str, &str); 3] = [
 ];
 const SENSITIVITIES: [u32; 8] = [25, 50, 75, 100, 125, 150, 200, 300];
 const OPACITIES: [u32; 5] = [20, 35, 50, 65, 80];
+const AIMS: [(BitrateAim, &str, &str); 3] = [
+    (BitrateAim::Quality, "quality", "Quality"),
+    (BitrateAim::Balanced, "balanced", "Balanced"),
+    (BitrateAim::Speed, "speed", "Speed"),
+];
 const POWER_AUTO: u8 = 0;
 const POWER_SAVER: u8 = 1;
 const POWER_PERFORMANCE: u8 = 2;
@@ -445,6 +516,8 @@ pub struct StreamOptions {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub bitrate_auto: bool,
+    /// What Auto leans to; `bitrate_kbps` already holds it when `bitrate_auto`.
+    pub bitrate_aim: BitrateAim,
     pub codec: Codec,
     pub host_audio: bool,
     pub optimise: bool,
@@ -627,6 +700,16 @@ impl Settings {
         LAYOUTS[self.value[Setting::ButtonLayout as usize] as usize].0
     }
 
+    /// What Auto bitrate leans to; a fixed bitrate keeps it but ignores it.
+    pub fn bitrate_aim(&self) -> BitrateAim {
+        AIMS[self.value[Setting::AutoBitrate as usize] as usize].0
+    }
+
+    fn auto_kbps(&self, size: Size, fps: u32, codec: Codec) -> u32 {
+        let balanced = default_bitrate(size, fps, codec);
+        self.bitrate_aim().apply(balanced, fps, size.height())
+    }
+
     pub fn joycon_mouse(&self) -> MouseSide {
         SIDES[self.value[Setting::JoyConMouse as usize] as usize].0
     }
@@ -677,6 +760,7 @@ impl Settings {
         match setting {
             Setting::MouseSensitivity => self.joycon_mouse() != MouseSide::Off,
             Setting::PadOpacity => self.virtual_pad(),
+            Setting::AutoBitrate => self.value[Setting::Bitrate as usize] == AUTO_BITRATE,
             _ => true,
         }
     }
@@ -1051,6 +1135,7 @@ impl Settings {
                 RowKind::Sensitivity => write!(out, "{}", multiplier(value)),
                 RowKind::Opacity => write!(out, "{}", OPACITIES[value as usize]),
                 RowKind::Power => write!(out, "\"{}\"", POWERS[value as usize].0),
+                RowKind::Aim => write!(out, "\"{}\"", AIMS[value as usize].1),
             };
         }
         if self.fps_before_4k != 0 {
@@ -1108,7 +1193,7 @@ impl Settings {
         let codec = used.codec();
         let fps = used.fps();
         let bitrate_kbps = match bitrate {
-            AUTO_BITRATE => default_bitrate(size, fps, codec),
+            AUTO_BITRATE => used.auto_kbps(size, fps, codec),
             _ => round_half_up(bitrate_mbps(bitrate) * 1000.0),
         };
 
@@ -1118,6 +1203,7 @@ impl Settings {
             fps,
             bitrate_kbps,
             bitrate_auto: bitrate == AUTO_BITRATE,
+            bitrate_aim: used.bitrate_aim(),
             codec,
             host_audio: used.on(Setting::HostAudio),
             optimise: used.on(Setting::Optimise),
@@ -1197,6 +1283,10 @@ fn match_value(value: Value<'_>, row: &Row) -> Option<u8> {
             .iter()
             .position(|&(saved, _)| value.string_is(saved))
             .map(|i| i as u8),
+        RowKind::Aim => AIMS
+            .iter()
+            .position(|&(_, saved, _)| value.string_is(saved))
+            .map(|i| i as u8),
     }
 }
 
@@ -1236,7 +1326,7 @@ impl core::fmt::Display for ValueText<'_> {
             RowKind::Bitrate if value != AUTO_BITRATE => write!(f, "{} Mbps", bitrate_mbps(value)),
             RowKind::Bitrate => {
                 let auto = self.for_auto;
-                let kbps = default_bitrate(auto.size(), auto.fps(), auto.codec());
+                let kbps = auto.auto_kbps(auto.size(), auto.fps(), auto.codec());
                 write!(f, "Auto ({} Mbps)", kbps / 1000)
             }
             RowKind::Codec => f.write_str(codec_at(value).text()),
@@ -1248,6 +1338,7 @@ impl core::fmt::Display for ValueText<'_> {
             RowKind::Sensitivity => write!(f, "{}\u{d7}", multiplier(value)),
             RowKind::Opacity => write!(f, "{} %", OPACITIES[value as usize]),
             RowKind::Power => f.write_str(POWERS[value as usize].1),
+            RowKind::Aim => f.write_str(AIMS[value as usize].2),
         }
     }
 }

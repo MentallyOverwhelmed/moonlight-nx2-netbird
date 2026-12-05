@@ -19,7 +19,7 @@ use crate::model::{
 use crate::page::{self, Shape};
 use crate::presence::Presence;
 use crate::readout::{Network, Readout};
-use crate::settings::{Setting, SettingRow};
+use crate::settings::{LISTED, Setting, SettingRow};
 use crate::sheet;
 
 const TITLE: Face = Face::new(44, 500);
@@ -1352,6 +1352,9 @@ impl Builder<'_> {
         }
         let mut y = BODY_Y + 16 + rows * (ROW_HEIGHT + ROW_GAP) + 14;
         for (label, reason) in locked {
+            if y + LOCKED_ROW_HEIGHT > FOOT_Y {
+                break;
+            }
             self.unavailable_row(label, reason, (x, y, width));
             y += LOCKED_ROW_HEIGHT + ROW_GAP;
         }
@@ -1383,8 +1386,9 @@ impl Builder<'_> {
             None if !model.link_note().is_empty() => String::from(model.link_note()),
             None => String::from("Changes apply to the next stream"),
         };
-        let shown: Vec<&SettingRow> = rows
+        let shown: Vec<&SettingRow> = LISTED
             .iter()
+            .map(|&setting| &rows[setting as usize])
             .filter(|row| row.setting.category() == model.category())
             .filter(|row| model.settings().shown(row.setting))
             .collect();
