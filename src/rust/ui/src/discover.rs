@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use crate::model::{Address, Host, Name};
+use crate::model::{Address, DEFAULT_PORT, Host, Name, PORTS};
 
 pub const SERVICE: &str = "_nvstream._tcp.local";
 pub const MDNS_ADDRESS: [u8; 4] = [224, 0, 0, 251];
@@ -44,7 +44,8 @@ pub fn query() -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Data {
     Pointer(String),
-    Service(String),
+    /// The target host and the port Sunshine is set up with.
+    Service(String, u16),
     Address([u8; 4]),
 }
 
@@ -122,7 +123,9 @@ fn parse_packet(packet: &[u8]) -> Option<Vec<Record>> {
         offset = end;
         let data = match kind {
             TYPE_PTR => Data::Pointer(read_name(packet, start)?.0),
-            TYPE_SRV if length >= 7 => Data::Service(read_name(packet, start + 6)?.0),
+            TYPE_SRV if length >= 7 => {
+                Data::Service(read_name(packet, start + 6)?.0, word(packet, start + 4)?)
+            }
             TYPE_A if length == 4 => Data::Address(packet[start..end].try_into().ok()?),
             TYPE_SRV | TYPE_A => return None,
             _ => continue,
@@ -150,7 +153,7 @@ impl Answers {
     }
 
     /// One host per service instance with an SRV target that has an IPv4 address, collapsed
-    /// by address; named by the instance label (the target when that is empty).
+    /// by address and port; named by the instance label (the target when that is empty).
     pub fn hosts(&self) -> Vec<Host> {
         let mut hosts: Vec<Host> = Vec::new();
         for pointer in &self.records {
@@ -160,11 +163,13 @@ impl Answers {
             if !same(&pointer.name, SERVICE) {
                 continue;
             }
-            let target = self.records.iter().find_map(|record| match &record.data {
-                Data::Service(target) if same(&record.name, instance) => Some(target),
+            let service = self.records.iter().find_map(|record| match &record.data {
+                Data::Service(target, port) if same(&record.name, instance) => {
+                    Some((target, *port))
+                }
                 _ => None,
             });
-            let Some(target) = target else {
+            let Some((target, port)) = service else {
                 continue;
             };
             let address = self.records.iter().find_map(|record| match record.data {
@@ -176,6 +181,9 @@ impl Answers {
             };
             let mut text = Address::new();
             let _ = write!(text, "{a}.{b}.{c}.{d}");
+            if port != DEFAULT_PORT && PORTS.contains(&port) {
+                let _ = write!(text, ":{port}");
+            }
             if hosts.iter().any(|host| host.address == text) {
                 continue;
             }
@@ -236,7 +244,7 @@ mod tests {
         let mut target = Vec::new();
         name(&mut target, "Desktop PC._nvstream._tcp.local");
         record(&mut packet, SERVICE, TYPE_PTR, &target);
-        let mut srv = alloc::vec![0, 0, 0, 0, 0xba, 0x6b];
+        let mut srv = alloc::vec![0, 0, 0, 0, 0xbb, 0x75];
         name(&mut srv, "pc.local");
         record(
             &mut packet,
