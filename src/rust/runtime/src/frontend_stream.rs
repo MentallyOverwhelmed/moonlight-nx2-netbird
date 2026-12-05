@@ -284,6 +284,7 @@ impl Stream {
         match opened {
             Ok(running) => {
                 self.running = Some(running);
+                crate::hid::take_pad_watch();
                 log("stream: direct media opened");
                 true
             }
@@ -540,6 +541,11 @@ impl Stream {
                 None => log(&line),
             }
         }
+        let (hid_updates, unseen) = crate::hid::take_pad_watch();
+        log(&format!(
+            "stream: {}",
+            crate::stream_stats::take_input_text(hid_updates, unseen)
+        ));
         let Some((audio, thread)) = running.audio_report() else {
             return;
         };

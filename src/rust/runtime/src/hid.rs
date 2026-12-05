@@ -323,6 +323,15 @@ mod device {
         ) -> bool;
         fn moonlightPlatformRumble(source: u32, low: u16, high: u16);
         fn moonlightPlatformRumbleStop();
+        fn moonlightPlatformTakePadWatch(updates: *mut u32, hidden: *mut u32);
+    }
+
+    /// Pad states HID wrote on the busiest pad, and pad changes no read saw, since the last
+    /// call.
+    pub fn take_pad_watch() -> (u32, u32) {
+        let (mut updates, mut hidden) = (0, 0);
+        unsafe { moonlightPlatformTakePadWatch(&mut updates, &mut hidden) };
+        (updates, hidden)
     }
 
     /// Drives player `player` (0 = player 1) while the sampler owns input; else ignored.
@@ -477,7 +486,7 @@ mod device {
 }
 
 #[cfg(target_os = "none")]
-pub use device::{Sampler, rumble, stop_rumble};
+pub use device::{Sampler, rumble, stop_rumble, take_pad_watch};
 
 /// The system software keyboard, which runs on its own thread in the platform layer.
 #[cfg(target_os = "none")]
@@ -697,6 +706,11 @@ pub fn rumble(_player: u8, _low: u16, _high: u16) {}
 
 #[cfg(not(target_os = "none"))]
 pub fn stop_rumble() {}
+
+#[cfg(not(target_os = "none"))]
+pub fn take_pad_watch() -> (u32, u32) {
+    (0, 0)
+}
 
 #[cfg(test)]
 mod menu_tests {

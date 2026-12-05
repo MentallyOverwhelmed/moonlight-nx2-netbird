@@ -87,13 +87,20 @@ pub fn clear() {
     VALID.store(false, Ordering::Release);
     IDR_WANTED.store(false, Ordering::Release);
     take_input();
+    SAMPLE_GAP.take();
+    SENT_AGE.take();
+    SEND_GAP.take();
+    LAST_SENT_NS.store(0, Ordering::Relaxed);
     take_host_mean_us();
     take_stages();
     LAST_LATE_NS.store(0, Ordering::Relaxed);
 }
 
 pub fn input_sampled(now_ns: u64) {
-    SAMPLED_NS.store(now_ns, Ordering::Relaxed);
+    let previous = SAMPLED_NS.swap(now_ns, Ordering::Relaxed);
+    if previous != 0 {
+        SAMPLE_GAP.add(now_ns.saturating_sub(previous));
+    }
 }
 
 pub fn input_sent(now_ns: u64) {
@@ -102,6 +109,11 @@ pub fn input_sent(now_ns: u64) {
         return;
     }
     let age_us = u32::try_from(now_ns.saturating_sub(sampled) / 1000).unwrap_or(u32::MAX);
+    SENT_AGE.add(now_ns.saturating_sub(sampled));
+    let previous = LAST_SENT_NS.swap(now_ns, Ordering::Relaxed);
+    if previous != 0 {
+        SEND_GAP.add(now_ns.saturating_sub(previous));
+    }
     INPUT_SUM_US.fetch_add(u64::from(age_us), Ordering::Relaxed);
     INPUT_COUNT.fetch_add(1, Ordering::Relaxed);
     INPUT_MAX_US.fetch_max(age_us, Ordering::Relaxed);
@@ -113,6 +125,23 @@ pub fn take_input() -> (u32, u32) {
     let max = INPUT_MAX_US.swap(0, Ordering::Relaxed);
     let mean = sum.checked_div(u64::from(count)).unwrap_or(0);
     (u32::try_from(mean).unwrap_or(u32::MAX), max)
+}
+
+static SAMPLE_GAP: StageTotal = StageTotal::new();
+static SENT_AGE: StageTotal = StageTotal::new();
+static SEND_GAP: StageTotal = StageTotal::new();
+static LAST_SENT_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The `stream: input` figures since the last call: how far apart the loop sampled input,
+/// how old a sample was when sent, how far apart sends were, and what HID wrote on the
+/// busiest pad (`hid_updates`) with the pad changes no sample saw (`unseen`).
+pub fn take_input_text(hid_updates: u32, unseen: u32) -> String {
+    let (samples, gap_mean, gap_max) = SAMPLE_GAP.take();
+    let (sent, age_mean, age_max) = SENT_AGE.take();
+    let (_, send_mean, send_max) = SEND_GAP.take();
+    format!(
+        "input samples={samples} sample_gap mean/max us={gap_mean}/{gap_max} sent={sent} age mean/max us={age_mean}/{age_max} send_gap mean/max us={send_mean}/{send_max} hid_updates={hid_updates} unseen={unseen}"
+    )
 }
 
 static HOST_SUM_US: AtomicU64 = AtomicU64::new(0);
@@ -164,6 +193,32 @@ struct StageTotal {
     sum_us: AtomicU64,
     count: AtomicU32,
     max_us: AtomicU32,
+}
+
+impl StageTotal {
+    const fn new() -> Self {
+        Self {
+            sum_us: AtomicU64::new(0),
+            count: AtomicU32::new(0),
+            max_us: AtomicU32::new(0),
+        }
+    }
+
+    fn add(&self, elapsed_ns: u64) {
+        let elapsed_us = u32::try_from(elapsed_ns / 1000).unwrap_or(u32::MAX);
+        self.sum_us
+            .fetch_add(u64::from(elapsed_us), Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.max_us.fetch_max(elapsed_us, Ordering::Relaxed);
+    }
+
+    /// Count, mean and max since the last call.
+    fn take(&self) -> (u32, u64, u32) {
+        let sum = self.sum_us.swap(0, Ordering::Relaxed);
+        let count = self.count.swap(0, Ordering::Relaxed);
+        let mean = sum.checked_div(u64::from(count)).unwrap_or(0);
+        (count, mean, self.max_us.swap(0, Ordering::Relaxed))
+    }
 }
 
 static READBACK_SUM_US: AtomicU64 = AtomicU64::new(0);

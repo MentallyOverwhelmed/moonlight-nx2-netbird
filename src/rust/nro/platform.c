@@ -312,12 +312,81 @@ static void write_motion(uint8_t *slot, int index, HidNpadIdType id, bool connec
     memcpy(slot + 24, &valid, sizeof(valid));
 }
 
+/* How often HID wrote each pad's state, and the changes it wrote that no read saw: a read
+   takes only the newest state. */
+#define PAD_HISTORY 16
+static struct {
+    uint64_t seen[SOURCES];
+    uint32_t updates[SOURCES];
+    uint32_t hidden;
+} pad_watch;
+
+static size_t pad_history(HidNpadIdType id, uint32_t style, HidNpadCommonState *states)
+{
+    if (style & HidNpadStyleTag_NpadFullKey)
+        return hidGetNpadStatesFullKey(id, states, PAD_HISTORY);
+    if (style & HidNpadStyleTag_NpadHandheld)
+        return hidGetNpadStatesHandheld(id, states, PAD_HISTORY);
+    if (style & HidNpadStyleTag_NpadJoyDual)
+        return hidGetNpadStatesJoyDual(id, states, PAD_HISTORY);
+    if (style & HidNpadStyleTag_NpadJoyLeft)
+        return hidGetNpadStatesJoyLeft(id, states, PAD_HISTORY);
+    if (style & HidNpadStyleTag_NpadJoyRight)
+        return hidGetNpadStatesJoyRight(id, states, PAD_HISTORY);
+    return 0;
+}
+
+static bool same_pad(const HidNpadCommonState *a, const HidNpadCommonState *b)
+{
+    return a->buttons == b->buttons && a->analog_stick_l.x == b->analog_stick_l.x &&
+           a->analog_stick_l.y == b->analog_stick_l.y && a->analog_stick_r.x == b->analog_stick_r.x &&
+           a->analog_stick_r.y == b->analog_stick_r.y;
+}
+
+static void watch_pad(int source, PadState *pad)
+{
+    HidNpadCommonState states[PAD_HISTORY];
+    size_t count = padIsConnected(pad) ? pad_history(source_id(source), padGetStyleSet(pad), states) : 0;
+    for (size_t i = 1; i < count; i++) {
+        HidNpadCommonState state = states[i];
+        size_t at = i;
+        for (; at > 0 && states[at - 1].sampling_number > state.sampling_number; at--)
+            states[at] = states[at - 1];
+        states[at] = state;
+    }
+    uint64_t seen = pad_watch.seen[source];
+    if (count == 0 || states[count - 1].sampling_number <= seen)
+        return;
+    pad_watch.seen[source] = states[count - 1].sampling_number;
+    if (seen == 0)
+        return;
+    pad_watch.updates[source] += (uint32_t)(states[count - 1].sampling_number - seen);
+    for (size_t i = 1; i + 1 < count; i++) {
+        if (states[i].sampling_number > seen && !same_pad(&states[i - 1], &states[i]))
+            pad_watch.hidden++;
+    }
+}
+
+/* Pad states HID wrote on the busiest pad, and changes no read saw, since the last call. */
+void moonlightPlatformTakePadWatch(uint32_t *updates, uint32_t *hidden)
+{
+    *updates = 0;
+    for (int source = 0; source < SOURCES; source++) {
+        if (pad_watch.updates[source] > *updates)
+            *updates = pad_watch.updates[source];
+        pad_watch.updates[source] = 0;
+    }
+    *hidden = pad_watch.hidden;
+    pad_watch.hidden = 0;
+}
+
 /* Every source's pad slot and motion slot. */
 static void read_sources(uint8_t *sources)
 {
     for (int source = 0; source < SOURCES; source++) {
         uint8_t *slot = sources + source * SOURCE_BYTES;
         padUpdate(&pads[source]);
+        watch_pad(source, &pads[source]);
         write_pad(slot, source, &pads[source]);
         write_motion(slot + SLOT_BYTES, source, source_id(source), padIsConnected(&pads[source]));
     }
