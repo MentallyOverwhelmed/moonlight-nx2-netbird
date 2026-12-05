@@ -8,7 +8,7 @@ use crate::{
     render_platform as platform,
     stream_stats::{self, Stage},
 };
-use alloc::format;
+use alloc::{format, string::String};
 use core::cell::Cell;
 use moonlight_nx2_app::media::Pump;
 use moonlight_nx2_core::{
@@ -1233,6 +1233,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         vrr: bool,
     ) -> Result<(), Error> {
         let waited_ns = self.pending_timing.map_or(0, |timing| timing.waited_ns());
+        let behind = self.behind_text();
         let share_ns = stream_stats::frame_ns().unwrap_or(HOLD_NS) * WAKE_SHARE / 100;
         let mut frames = 0;
         while frames < DRAIN_FRAMES && (self.kept.is_some() || self.decoder.pending_units() != 0) {
@@ -1249,12 +1250,26 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         if frames != 0 {
             self.standing.drained();
             platform::log(&format!(
-                "video: drained queue frames={frames} wait_ms={}.{} vrr={vrr}",
+                "video: drained queue frames={frames} wait_ms={}.{} behind={behind} vrr={vrr}",
                 waited_ns / 1_000_000,
                 waited_ns / 100_000 % 10
             ));
         }
         Ok(())
+    }
+
+    /// What waits behind the frame about to be shown, for the drain's log line: how many units
+    /// are in the decoder, and how long the oldest one's frame has been finished, or `decoding`.
+    fn behind_text(&self) -> String {
+        let units = self.decoder.pending_units();
+        match self.ready_ns {
+            Some(ready_ns) => format!(
+                "{units}/finished_us={}",
+                platform::now_ns().saturating_sub(ready_ns) / 1000
+            ),
+            None if self.kept.is_some() => format!("{units}/kept"),
+            None => format!("{units}/decoding"),
+        }
     }
 
     /// Whether a present without a new frame is due: the UI redraws at most once a refresh,
