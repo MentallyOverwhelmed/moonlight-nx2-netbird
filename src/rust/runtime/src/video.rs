@@ -1165,15 +1165,17 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             return Ok(false);
         }
         if vrr && self.pending && stream_stats::pacer() {
-            self.pace(audio, backed_up || self.kept.is_some());
+            self.pace(renderer, audio, backed_up || self.kept.is_some());
         }
         self.present_pumping(renderer, interactive, audio)
     }
 
     /// Smooth motion: holds the frame about to be shown to the stream's cadence, pumping audio
     /// and reading the socket meanwhile. A frame a drain brought forward, or one with another
-    /// kept behind it, is part of a queue and shown at once.
-    fn pace(&mut self, audio: &mut dyn Pump, queued: bool) {
+    /// kept behind it, is part of a queue and shown at once. A unit that comes while the
+    /// decoder is empty goes in at once, so its decode runs under the hold rather than after
+    /// the turn; it goes in behind nothing, so `Standing` does not count it.
+    fn pace(&mut self, renderer: &mut Renderer, audio: &mut dyn Pump, queued: bool) {
         let now_ns = platform::now_ns();
         let hold_ns = match queued {
             true => {
@@ -1194,6 +1196,36 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             }
             platform::sleep_ns(left_ns.min(SLICE_NS));
             pump(audio);
+            if self.decoder.pending_units() == 0 {
+                let now_ms = platform::now_ns() / 1_000_000;
+                audio.submit_unit(now_ms, &mut |header, bytes, received_us, host_us| {
+                    self.submit_held(renderer, header, bytes, received_us, host_us)
+                });
+            }
+        }
+    }
+
+    /// Submits a unit from inside the hold, with the frame about to be shown taken already.
+    fn submit_held(
+        &mut self,
+        renderer: &mut Renderer,
+        header: &Header,
+        bytes: &[u8],
+        received_us: Option<u64>,
+        host_us: Option<u32>,
+    ) -> moonlight_nx2_app::media::Submit {
+        if self.decoder.holds_frames() && self.reclaim(renderer).is_err() {
+            return moonlight_nx2_app::media::Submit::Failed;
+        }
+        match self.submit_timed(header, bytes, received_us) {
+            Ok(()) => {
+                if let Some(host_us) = host_us {
+                    stream_stats::host_processing(host_us);
+                }
+                moonlight_nx2_app::media::Submit::Accepted
+            }
+            Err(Error::Decoder(decoder::Error::Again)) => moonlight_nx2_app::media::Submit::Busy,
+            Err(_) => moonlight_nx2_app::media::Submit::Failed,
         }
     }
 

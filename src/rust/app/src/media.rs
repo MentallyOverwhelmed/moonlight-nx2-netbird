@@ -65,7 +65,17 @@ pub trait Pump {
 
     /// Reads the video socket so packets are stamped when they come; nothing is submitted.
     fn listen(&mut self, _now_ms: u64) {}
+
+    /// Reads the video socket and hands a whole unit that came to `submit` with its arrival
+    /// and host times, acknowledging it as the step would; true once it was accepted. Lets a
+    /// wait put a unit in the decoder at once. False where the socket is not read.
+    fn submit_unit(&mut self, _now_ms: u64, _submit: &mut SubmitUnit<'_>) -> bool {
+        false
+    }
 }
+
+/// What a wait submits a unit with: header, payload, arrival time and the host's time.
+pub type SubmitUnit<'s> = dyn FnMut(&Header, &[u8], Option<u64>, Option<u32>) -> Submit + 's;
 
 /// No audio to keep playing.
 impl Pump for () {
@@ -779,7 +789,7 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
         let now_ms = self.pumped_ms.map_or(now_ms, |pumped| pumped.max(now_ms));
         self.step_pcm(now_ms, &mut progress)?;
 
-        let mut pump = self.poll_pump();
+        let mut pump = self.poll_pump(input);
         let polled = decoder.poll_pumping(&mut pump);
         let came_ms = pump.finish(&mut progress)?;
         match polled {
@@ -857,12 +867,6 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
                 return Ok(());
             }
 
-            let received_us = self.video.local_arrival_us();
-            let host_us = self.video.host_latency_us();
-            let Some(record) = self.video.video_record() else {
-                return Ok(());
-            };
-            let header = record.raw_header;
             let mut audio = AudioPump {
                 pcm: &mut self.pcm,
                 output: &mut self.audio,
@@ -871,25 +875,26 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
                 records: 0,
                 failure: None,
             };
-            let submitted =
-                decoder.submit_pumping(&record.header, record.payload, received_us, &mut audio);
-            audio.finish(progress)?;
-            match submitted {
-                Submit::Accepted => {
-                    if let Some(host_us) = host_us {
+            let offered = offer_video(
+                &mut self.video,
+                &mut self.held_video,
+                &mut self.input,
+                input,
+                &mut |header, payload, received_us, host_us| {
+                    let submitted =
+                        decoder.submit_pumping(header, payload, received_us, &mut audio);
+                    if let (Submit::Accepted, Some(host_us)) = (submitted, host_us) {
                         decoder.host_processing(host_us);
                     }
-                }
-                Submit::Busy => return Ok(()),
-                Submit::Failed => return Err(Failure::Decoder),
+                    submitted
+                },
+            );
+            audio.finish(progress)?;
+            match offered? {
+                Some(Submit::Accepted) => progress.video_records += 1,
+                None | Some(Submit::Busy) => return Ok(()),
+                Some(Submit::Failed) => return Err(Failure::Decoder),
             }
-
-            self.video.accept_video()?;
-            progress.video_records += 1;
-
-            let length = input.take(&mut self.input).min(MAX_INPUT_BYTES);
-            self.held_video = Some(HeldAck { header, length });
-            self.flush_video_ack()?;
         }
         // Sends the last acknowledgement and its input now, not on the next step.
         self.video.pump_video(now_ms)
@@ -897,21 +902,7 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
 
     /// Sends a held acknowledgement with its original input record. False while still held.
     fn flush_video_ack(&mut self) -> Result<bool, Failure> {
-        let Some(held) = &self.held_video else {
-            return Ok(true);
-        };
-
-        match self
-            .video
-            .acknowledge_video(&held.header, &self.input[..held.length])?
-        {
-            true => {
-                self.input[..held.length].fill(0);
-                self.held_video = None;
-                Ok(true)
-            }
-            false => Ok(false),
-        }
+        flush_video_ack(&mut self.video, &mut self.held_video, &mut self.input)
     }
 
     fn step_pcm(&mut self, now_ms: u64, progress: &mut Progress) -> Result<(), Failure> {
@@ -930,9 +921,13 @@ impl<'a, S: Socket, D: Device, VC: VideoChannel, P: PcmChannel> Media<'a, S, D, 
 
     /// The pump of the step's poll, which may also read the video socket: no record is
     /// borrowed by then.
-    fn poll_pump(&mut self) -> PollPump<'_, P, D, VC> {
+    fn poll_pump<'m>(&'m mut self, input: &'m mut dyn InputSource) -> PollPump<'m, P, D, VC> {
         let had_unit = self.video.video_record().is_some();
         PollPump {
+            held: &mut self.held_video,
+            input: &mut self.input,
+            source: input,
+            records: 0,
             audio: AudioPump {
                 pcm: &mut self.pcm,
                 output: &mut self.audio,
@@ -1025,6 +1020,11 @@ impl<P: PcmChannel, D: Device> Pump for AudioPump<'_, P, D> {
 struct PollPump<'m, P: PcmChannel, D: Device, V: VideoChannel> {
     audio: AudioPump<'m, P, D>,
     video: &'m mut V,
+    held: &'m mut Option<HeldAck>,
+    input: &'m mut [u8; MAX_INPUT_BYTES],
+    source: &'m mut dyn InputSource,
+    /// Units the wait submitted.
+    records: u32,
     had_unit: bool,
     came_ms: Option<u64>,
     failure: Option<Failure>,
@@ -1034,6 +1034,7 @@ impl<P: PcmChannel, D: Device, V: VideoChannel> PollPump<'_, P, D, V> {
     /// When a unit came during the poll, for the step to hand it to the decoder.
     fn finish(self, progress: &mut Progress) -> Result<Option<u64>, Failure> {
         self.audio.finish(progress)?;
+        progress.video_records += self.records;
         self.failure.map_or(Ok(self.came_ms), Err)
     }
 }
@@ -1063,6 +1064,79 @@ impl<P: PcmChannel, D: Device, V: VideoChannel> Pump for PollPump<'_, P, D, V> {
             }
         }
     }
+
+    fn submit_unit(&mut self, now_ms: u64, submit: &mut SubmitUnit<'_>) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        let offered = self
+            .video
+            .pump_video(now_ms)
+            .and_then(|()| offer_video(self.video, self.held, self.input, self.source, submit));
+        match offered {
+            Ok(Some(Submit::Accepted)) => {
+                self.records += 1;
+                true
+            }
+            Ok(Some(Submit::Failed)) => {
+                self.failure = Some(Failure::Decoder);
+                false
+            }
+            Ok(_) => false,
+            Err(failure) => {
+                self.failure = Some(failure);
+                false
+            }
+        }
+    }
+}
+
+/// Sends a held acknowledgement with its original input record. False while still held.
+fn flush_video_ack<V: VideoChannel>(
+    video: &mut V,
+    held: &mut Option<HeldAck>,
+    input: &mut [u8; MAX_INPUT_BYTES],
+) -> Result<bool, Failure> {
+    let Some(ack) = held else {
+        return Ok(true);
+    };
+    match video.acknowledge_video(&ack.header, &input[..ack.length])? {
+        true => {
+            input[..ack.length].fill(0);
+            *held = None;
+            Ok(true)
+        }
+        false => Ok(false),
+    }
+}
+
+/// Offers the next whole video record to `submit` and, once accepted, acknowledges it with the
+/// next input record. None while an acknowledgement is held or no record waits.
+fn offer_video<V: VideoChannel>(
+    video: &mut V,
+    held: &mut Option<HeldAck>,
+    input: &mut [u8; MAX_INPUT_BYTES],
+    source: &mut dyn InputSource,
+    submit: &mut SubmitUnit<'_>,
+) -> Result<Option<Submit>, Failure> {
+    if !flush_video_ack(video, held, input)? {
+        return Ok(None);
+    }
+    let received_us = video.local_arrival_us();
+    let host_us = video.host_latency_us();
+    let Some(record) = video.video_record() else {
+        return Ok(None);
+    };
+    let header = record.raw_header;
+    let submitted = submit(&record.header, record.payload, received_us, host_us);
+    if submitted != Submit::Accepted {
+        return Ok(Some(submitted));
+    }
+    video.accept_video()?;
+    let length = source.take(input).min(MAX_INPUT_BYTES);
+    *held = Some(HeldAck { header, length });
+    flush_video_ack(video, held, input)?;
+    Ok(Some(Submit::Accepted))
 }
 
 /// Reads what PCM arrived, up to `PCM_RECORDS_PER_STEP` records, plays it and acknowledges it.

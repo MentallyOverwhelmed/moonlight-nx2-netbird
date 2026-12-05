@@ -7,7 +7,8 @@ use crate::{
 };
 use moonlight_nx2_app::{
     media::{
-        self, Decoder, InputSource, Media, PcmChannel, Poll, Progress, Pump, Submit, VideoChannel,
+        self, Decoder, InputSource, Media, PcmChannel, Poll, Progress, Pump, Submit, SubmitUnit,
+        VideoChannel,
     },
     policy::Observation,
     service::RuntimeEvent,
@@ -388,5 +389,9 @@ impl Pump for WaitPump<'_, '_> {
 
     fn listen(&mut self, now_ms: u64) {
         self.pump.listen(now_ms);
+    }
+
+    fn submit_unit(&mut self, now_ms: u64, submit: &mut SubmitUnit<'_>) -> bool {
+        self.pump.submit_unit(now_ms, submit)
     }
 }
