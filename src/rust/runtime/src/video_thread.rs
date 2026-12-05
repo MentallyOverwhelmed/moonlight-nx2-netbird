@@ -23,24 +23,10 @@ unsafe extern "C" {
     fn moonlightVideoThreadStart() -> bool;
     fn moonlightVideoThreadJoin();
     fn moonlightVideoThreadCore() -> i32;
-    fn moonlightPlatformFileExists(path: *const core::ffi::c_char) -> bool;
 }
 
 pub type VideoPath =
     video_thread::VideoPath<UdpSocket, ControlEvents<Control>, SdkLock, SdkClock, SdkThread>;
-
-/// With this file on the SD card the main loop reads the video socket itself, as before the
-/// thread, so one build can be compared both ways.
-const IN_LOOP: &core::ffi::CStr = c"sdmc:/switch/moonlight-nx2/video-in-loop";
-
-/// The lock that asks for the thread, None when the tester asked for the main loop.
-pub fn wanted() -> Option<SdkLock> {
-    if unsafe { moonlightPlatformFileExists(IN_LOOP.as_ptr()) } {
-        log("video: received in the frame loop (video-in-loop)");
-        return None;
-    }
-    Some(SdkLock::default())
-}
 
 /// The process's one receive thread.
 pub struct SdkThread(());

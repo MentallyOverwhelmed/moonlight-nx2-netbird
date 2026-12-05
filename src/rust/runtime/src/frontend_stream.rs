@@ -322,7 +322,7 @@ impl Stream {
         let mut connector = PeerConnector::new(stream.host);
         let input = control.0.clone();
         let events = ControlEvents::new(control);
-        let receive = crate::video_thread::wanted();
+        let receive = Some(crate::audio_thread::SdkLock::default());
         let opened = direct_media::open_with(
             &mut connector,
             stream,

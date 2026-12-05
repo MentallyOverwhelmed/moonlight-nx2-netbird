@@ -175,9 +175,6 @@ The sticks are analog: the knob follows the finger inside its ring and springs b
 Each launch writes `switch/moonlight-nx2/rust/runtime-<tick>.log` on the SD card. The third
 line names the commit it was built from. Send the whole file with a bug report.
 
-Video is received on its own thread. To compare with the frame loop reading it, as in 1.1.0,
-create an empty file `switch/moonlight-nx2/video-in-loop` on the SD card; delete it to go back.
-
 ## Development
 
 The shaders are in `src/rust/runtime/shaders`, compiled into `src/rust/runtime/prebuilt`.

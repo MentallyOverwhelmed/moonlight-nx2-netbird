@@ -1071,13 +1071,6 @@ int32_t moonlightVideoThreadCore(void)
     return __atomic_load_n(&video_thread.core, __ATOMIC_RELAXED);
 }
 
-/* Whether the file at `path` exists, for switches a tester drops on the SD card. */
-bool moonlightPlatformFileExists(const char *path)
-{
-    struct stat info;
-    return stat(path, &info) == 0;
-}
-
 bool moonlightPlatformFinish(void)
 {
     if (!report)
