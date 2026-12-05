@@ -87,7 +87,8 @@ The app needs [kaiHEN](https://github.com/ouncebrew/kaihen), release `20261114c`
 
 Copy `moonlight-nx2.nro` to `switch/` on the SD card and start it from the homebrew
 menu. **Find PCs** looks for Sunshine on the local network, and **Add a PC** takes an
-address.
+address. If Sunshine runs on another port than 47989, as a second instance does, add the
+PC as `address:port`, such as `192.168.1.20:51989`.
 
 Pick the PC. The console shows a 4-digit PIN: open Sunshine's web UI on the PC, go to its
 PIN page and enter it. The apps appear once Sunshine accepts it.

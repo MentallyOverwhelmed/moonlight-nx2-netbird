@@ -6,6 +6,7 @@
 - A separate console identity per PC, so several PCs pair side by side
 - Forget a PC, then pair it again with a fresh identity
 - Find PCs on the local network, or Add a PC by address
+- Sunshine on another port: Add a PC as `address:port`; Find PCs keeps the port it advertises
 - Wake PC (Wake-on-LAN)
 
 ## Apps

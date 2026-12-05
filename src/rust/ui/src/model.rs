@@ -15,7 +15,7 @@ use crate::theme::Look;
 
 pub const MAX_HOSTS: usize = 64;
 pub const MAX_APPS: usize = 256;
-pub const ENTRY_MAX: usize = 15;
+pub const ENTRY_MAX: usize = 21;
 pub const APPS_PER_PAGE: u32 = 10;
 pub const HOSTS_PER_PAGE: u32 = 6;
 
@@ -102,7 +102,7 @@ pub mod item {
 }
 
 /// Characters of the address keypad, by `item::KEY` offset.
-pub const KEYS: &[u8] = b"123456789.0";
+pub const KEYS: &[u8] = b"123456789.0:";
 pub const NAME_KEYS: [&[u8]; 5] = [
     b"ABCDEFGHIJKLM",
     b"NOPQRSTUVWXYZ",

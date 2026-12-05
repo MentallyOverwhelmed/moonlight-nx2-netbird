@@ -131,9 +131,7 @@ const BADGE_Y: u32 = SCREEN_HEIGHT - 58 - BADGE_HEIGHT;
 const BADGE_PAD: u32 = 30;
 const BADGE_ALPHA: u32 = 0xeb << 24;
 
-const KEY_LABELS: [&str; 12] = [
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "Erase",
-];
+const KEY_LABELS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", ":"];
 
 fn error_next_step(message: Option<&str>, lost: bool) -> &'static str {
     let message = message.unwrap_or("");
@@ -720,7 +718,7 @@ impl Builder<'_> {
             SIDE,
             BODY_Y + 130,
             CONTENT_WIDTH,
-            "The IP address of the PC running Sunshine, such as 192.168.1.20",
+            "The IP address of the PC running Sunshine, such as 192.168.1.20, and :port if it is not on 47989",
             BODY,
             pal.dim,
             Align::Left,
@@ -729,10 +727,17 @@ impl Builder<'_> {
         for (i, label) in (0u32..).zip(KEY_LABELS) {
             let x = SIDE + (i % 3) * (KEYPAD_WIDTH + KEYPAD_GAP);
             let y = KEYPAD_Y + (i / 3) * (CARD_HEIGHT + KEYPAD_GAP);
-            let id = if i < 11 { item::KEY + i } else { item::ERASE };
-            self.button(id, x, y, KEYPAD_WIDTH, label, false);
+            self.button(item::KEY + i, x, y, KEYPAD_WIDTH, label, false);
         }
         let actions_x = SIDE + 3 * (KEYPAD_WIDTH + KEYPAD_GAP) + BUTTON_GAP;
+        self.button(
+            item::ERASE,
+            actions_x,
+            KEYPAD_Y + CARD_HEIGHT + KEYPAD_GAP,
+            BUTTON_WIDTH,
+            "Erase",
+            false,
+        );
         self.button(
             item::CONNECT,
             actions_x,
@@ -744,7 +749,7 @@ impl Builder<'_> {
         self.button(
             item::CANCEL,
             actions_x,
-            KEYPAD_Y + CARD_HEIGHT + KEYPAD_GAP,
+            KEYPAD_Y + 2 * (CARD_HEIGHT + KEYPAD_GAP),
             BUTTON_WIDTH,
             "Cancel",
             false,
