@@ -25,7 +25,7 @@ typedef struct {
 } Report;
 
 static Thread worker;
-static bool started;
+static bool started, joined;
 static Mutex lock;
 static CondVar changed;
 static bool pending, wanted = true, quitting, ended;
@@ -43,39 +43,49 @@ static void report(uint32_t reason, bool enable, Result result, uint64_t ns)
         reports[written++ % REPORTS] = (Report){reason, enable, result, ns};
 }
 
-static void run(void *argument)
+/* Applies each requested mode until stop or a failed set; called and returns with `lock` held. */
+static void apply(Service *communication)
 {
-    (void)argument;
-    Service creator, communication;
-    opened = smGetService(&creator, "wlan");
-    created = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
-    if (R_SUCCEEDED(opened))
-        created = serviceDispatch(&creator, CMD_CREATE, .out_num_objects = 1,
-                                  .out_objects = &communication);
-    mutexLock(&lock);
-    while (R_SUCCEEDED(created)) {
+    for (;;) {
         while (!pending && !quitting)
             condvarWait(&changed, &lock);
         if (!pending)
-            break;
+            return;
         pending = false;
         const bool enable = wanted;
         const uint32_t reason = wanted_reason;
         mutexUnlock(&lock);
         const uint8_t mode = enable;
         const uint64_t start = now_ns();
-        const Result result = serviceDispatchIn(&communication, CMD_SET_POWER_SAVE_MODE, mode);
+        const Result result = serviceDispatchIn(communication, CMD_SET_POWER_SAVE_MODE, mode);
         const uint64_t took = now_ns() - start;
         mutexLock(&lock);
         report(reason, enable, result, took);
         if (R_FAILED(result))
-            break;
+            return;
     }
+}
+
+static void run(void *argument)
+{
+    (void)argument;
+    Service creator = {0};
+    Service communication = {0};
+    const Result open_result = smGetService(&creator, "wlan");
+    Result create_result = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    if (R_SUCCEEDED(open_result))
+        create_result = serviceDispatch(&creator, CMD_CREATE, .out_num_objects = 1,
+                                        .out_objects = &communication);
+    mutexLock(&lock);
+    opened = open_result;
+    created = create_result;
+    if (R_SUCCEEDED(create_result))
+        apply(&communication);
     ended = true;
     mutexUnlock(&lock);
-    if (R_SUCCEEDED(created))
+    if (R_SUCCEEDED(create_result))
         serviceClose(&communication);
-    if (R_SUCCEEDED(opened))
+    if (R_SUCCEEDED(open_result))
         serviceClose(&creator);
 }
 
@@ -143,7 +153,7 @@ bool moonlightWlanPowerSaveReport(uint32_t *reason, bool *enable, uint32_t *resu
 /* Sets power save back on if it was last asked off, then ends the worker and closes `wlan`. */
 void moonlightWlanPowerSaveStop(uint32_t reason)
 {
-    if (!started)
+    if (!started || joined)
         return;
     mutexLock(&lock);
     if (!wanted && !ended) {
@@ -156,4 +166,5 @@ void moonlightWlanPowerSaveStop(uint32_t reason)
     mutexUnlock(&lock);
     threadWaitForExit(&worker);
     threadClose(&worker);
+    joined = true;
 }
