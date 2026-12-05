@@ -317,6 +317,7 @@ static void write_motion(uint8_t *slot, int index, HidNpadIdType id, bool connec
 #define PAD_HISTORY 16
 static struct {
     uint64_t seen[SOURCES];
+    HidNpadCommonState read[SOURCES];
     uint32_t updates[SOURCES];
     uint32_t hidden;
 } pad_watch;
@@ -357,6 +358,8 @@ static void watch_pad(int source, PadState *pad)
             states[at] = states[at - 1];
         states[at] = state;
     }
+    if (count > 0)
+        pad_watch.read[source] = states[count - 1];
     uint64_t seen = pad_watch.seen[source];
     if (count == 0 || states[count - 1].sampling_number <= seen)
         return;
@@ -387,8 +390,9 @@ void moonlightPlatformTakePadWatch(uint32_t *updates, uint32_t *hidden)
 static uint64_t touch_seen;
 static bool touch_down;
 
-/* Whether HID wrote a pad state or a touch since the last read: a new state on a connected
-   pad, or any touch update while a finger is or was down. Reads only shared memory. */
+/* Whether HID wrote a pad or touch change since the last read: buttons or sticks on a
+   connected pad that differ from what the read took, or any touch update while a finger is
+   or was down. Motion alone does not count; the turn sends it. Reads only shared memory. */
 bool moonlightPlatformInputFresh(void)
 {
     HidTouchScreenState touch = {0};
@@ -400,7 +404,7 @@ bool moonlightPlatformInputFresh(void)
         HidNpadCommonState state;
         if (padIsConnected(pad) &&
             pad_history(source_id(source), padGetStyleSet(pad), &state, 1) == 1 &&
-            state.sampling_number > pad_watch.seen[source])
+            !same_pad(&state, &pad_watch.read[source]))
             return true;
     }
     return false;
