@@ -1,3 +1,29 @@
+# moonlight-nx2 1.2.0-test1
+
+Test build for 1.2.0. Changes since 1.1.0. Needs kaiHEN release `20261114c` or later.
+
+## Streaming
+- Lower latency handheld at 120 Hz: with VRR a second frame stood in the decoder behind the one on screen, because the PC sends a little faster than the screen takes frames. The app now drops one frame when that queue stands, and decode at 1080p120 AV1 went from about 8 ms to 4.4 ms. It drops only for a queue that really stands, not for a single slow frame.
+- Handheld at 120 Hz the app asks the PC for 119.88 fps, so frames never queue behind the screen. Give the PC's display a 119.88 Hz mode too: at 120.00 Hz the capture repeats or skips a frame about every 8 s. A Sunshine that doesn't know the request streams 120 as before.
+- Video that arrives while the app waits for the screen or the decoder is read right away, instead of waiting for the next frame's turn.
+- Audio plays from its own thread, so a busy frame no longer starves it.
+- Controller and touch changes go to the PC as soon as the app sees them, also while it waits for the screen or the decoder, and quick presses between two frames are no longer missed.
+
+## Settings
+- Auto bitrate: Quality, Balanced or Speed, under Bitrate while it is Auto. Quality roughly triples Auto for a sharper picture, Speed takes 60 %. Balanced stays the default.
+- Smooth motion, in Settings > This console: even frame timing on the handheld screen for about 2 ms of delay. Off by default; docked it does nothing.
+
+## Builds
+- Built with the 20261127 SDK: libounce 20261127, OunceVK 20261123.1 and GCC 16.
+- CI builds in its own builder image, with the SDK packages pinned and checked.
+
+## Logs
+- `threads:` at startup with the cores and priorities the threads get.
+- The pacing and stages lines show how long frames and packets waited, the drain line what stood behind each dropped frame, and `pacer=` with Smooth motion.
+- The audio line counts the audio thread's turns and late wakes.
+- The input line shows how long input waited and `from_waits` sends.
+- The stream open line shows the requested bitrate and Auto's aim, and the direct line `fps_x100`.
+
 # moonlight-nx2 1.1.0
 
 Changes since 1.0.1. Needs kaiHEN release `20261114c` or later.
