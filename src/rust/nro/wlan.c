@@ -3,8 +3,8 @@
  * worker thread owns the `wlan` session and applies each requested mode, so no radio call
  * runs on the frame loop. An SDK wrapper can replace the raw dispatch once it is upstream. SetPowerSaveMode
  * (IWirelessCommunicationService 108) takes a u8 of 0 or 1 on [15.0.0+]; there is no getter,
- * so on restores the system default. A refused service or a failed set ends the worker, and
- * the radio is left alone from then on.
+ * so on restores the system default. A refused service ends the worker and the radio is left
+ * alone; a failed set is only reported, and the runtime decides whether to ask again.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,7 +43,7 @@ static void report(uint32_t reason, bool enable, Result result, uint64_t ns)
         reports[written++ % REPORTS] = (Report){reason, enable, result, ns};
 }
 
-/* Applies each requested mode until stop or a failed set; called and returns with `lock` held. */
+/* Applies each requested mode until stop; called and returns with `lock` held. */
 static void apply(Service *communication)
 {
     for (;;) {
@@ -61,8 +61,6 @@ static void apply(Service *communication)
         const uint64_t took = now_ns() - start;
         mutexLock(&lock);
         report(reason, enable, result, took);
-        if (R_FAILED(result))
-            return;
     }
 }
 

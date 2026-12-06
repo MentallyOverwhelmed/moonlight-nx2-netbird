@@ -185,7 +185,8 @@ impl System {
                 "system: woke resume_message={resumed} stalled_ms={stalled_ms}"
             ));
         }
-        self.power_save.tick(in_focus, woke);
+        let launching = app.screen() == Screen::Launching;
+        self.power_save.tick(in_focus, woke, launching, now_ms);
         self.pause_or_resume(app, in_focus, woke, now_ms);
         self.reconnect(app, in_focus, now_ms);
         self.keep_awake(suspend::keeps_awake(app.screen()) && in_focus);
@@ -376,7 +377,7 @@ impl System {
     pub fn stop(&mut self) {
         self.clocks.stop();
         self.keep_awake(false);
-        self.power_save.stop();
+        self.power_save.stop(self.last_tick_ms);
         unsafe { moonlightSystemStop() };
     }
 }

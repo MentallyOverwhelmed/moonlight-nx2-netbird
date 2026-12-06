@@ -2,7 +2,7 @@
 //! runs on the frame loop. C side: src/rust/nro/wlan.c.
 
 use crate::device::log;
-use moonlight_nx2_app::wlan_power::{self, Reason};
+use moonlight_nx2_app::wlan_power::{self, Reason, Retry};
 
 unsafe extern "C" {
     fn moonlightWlanPowerSaveStart() -> bool;
@@ -20,6 +20,8 @@ unsafe extern "C" {
 
 pub struct PowerSave {
     in_focus: bool,
+    launching: bool,
+    retry: Retry,
 }
 
 impl PowerSave {
@@ -29,50 +31,69 @@ impl PowerSave {
         } else {
             log("wlan: power save worker did not start");
         }
-        Self { in_focus: true }
+        Self {
+            in_focus: true,
+            launching: false,
+            retry: Retry::default(),
+        }
     }
 
-    pub fn tick(&mut self, in_focus: bool, woke: bool) {
+    /// One request a tick at most; `launching` is the stream launch screen.
+    pub fn tick(&mut self, in_focus: bool, woke: bool, launching: bool, now_ms: u64) {
+        let launched = launching && !self.launching;
+        self.launching = launching;
         if in_focus != self.in_focus {
             self.in_focus = in_focus;
-            request(if in_focus {
-                Reason::FocusBack
+            if in_focus {
+                request(Reason::FocusBack);
             } else {
-                Reason::FocusLoss
-            });
+                self.retry.cancel();
+                request(Reason::FocusLoss);
+            }
         } else if woke && in_focus {
             request(Reason::Wake);
+        } else if launched && in_focus {
+            request(Reason::Launch);
+        } else if self.retry.due(in_focus, now_ms) {
+            request(Reason::Retry);
         }
-        drain();
+        self.drain(now_ms);
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self, now_ms: u64) {
+        self.retry.cancel();
         unsafe { moonlightWlanPowerSaveStop(Reason::Exit as u32) };
-        drain();
+        self.drain(now_ms);
+    }
+
+    fn drain(&mut self, now_ms: u64) {
+        let (mut code, mut enable, mut result, mut ns) = (0, false, 0, 0);
+        let (mut failed, mut refused) = (false, [0; 2]);
+        while unsafe {
+            moonlightWlanPowerSaveReport(
+                &mut code,
+                &mut enable,
+                &mut result,
+                &mut ns,
+                &mut failed,
+                &mut refused,
+            )
+        } {
+            let line = if failed {
+                Some(wlan_power::refused_line(refused[0], refused[1]))
+            } else {
+                Reason::from_code(code).and_then(|reason| {
+                    self.retry
+                        .report(reason, enable, result, ns / 1_000, now_ms)
+                })
+            };
+            if let Some(line) = line {
+                log(&line);
+            }
+        }
     }
 }
 
 fn request(reason: Reason) {
     unsafe { moonlightWlanPowerSave(!reason.turns_off(), reason as u32) };
-}
-
-fn drain() {
-    let (mut code, mut enable, mut result, mut ns) = (0, false, 0, 0);
-    let (mut failed, mut refused) = (false, [0; 2]);
-    while unsafe {
-        moonlightWlanPowerSaveReport(
-            &mut code,
-            &mut enable,
-            &mut result,
-            &mut ns,
-            &mut failed,
-            &mut refused,
-        )
-    } {
-        if failed {
-            log(&wlan_power::refused_line(refused[0], refused[1]));
-        } else if let Some(reason) = Reason::from_code(code) {
-            log(&wlan_power::set_line(reason, enable, result, ns / 1_000));
-        }
-    }
 }
