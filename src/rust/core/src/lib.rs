@@ -12,6 +12,7 @@ pub mod input;
 pub mod media;
 pub mod recovery;
 pub mod stats;
+pub mod timestamps;
 pub mod untile;
 pub mod viddec;
 pub mod video_wire;

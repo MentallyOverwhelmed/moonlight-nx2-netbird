@@ -18,6 +18,7 @@ use moonlight_nx2_core::{
     media::Header,
     recovery::{self, Decision, Recovery},
     stats::{Backlog, DRAIN_FRAMES, DecoderQueue, Pacer, Pacing, Stages, Standing, StreamStats},
+    timestamps::Timestamps,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,6 +69,8 @@ struct Arrival {
     pts_us: u64,
     received_us: Option<u64>,
     submitted_ns: u64,
+    /// Sunshine gave a processing time: a captured frame, not a repeat of the last one.
+    processed: bool,
 }
 
 /// A frame copied into the renderer's second slot while another waits for its present.
@@ -77,6 +80,8 @@ struct Kept {
     layout: Layout,
     arrival: Option<u64>,
     timing: DecoderTiming,
+    pts_us: u64,
+    repeat: bool,
 }
 
 /// What became of a frame taken from the decoder.
@@ -325,6 +330,18 @@ pub struct Video<'a, B: Backend<N>, const N: usize = SURFACES> {
     backlog: Backlog,
     standing: Standing,
     pacer: Pacer,
+    timestamps: Timestamps,
+    /// The capture time of the frame waiting to be shown, and whether it is the host's repeat
+    /// of the last frame, stamped with its send time.
+    pending_pts_us: u64,
+    pending_repeat: bool,
+    /// Captures the host skipped before the frame waiting to be shown.
+    pending_missed: u32,
+    /// The last new frame shown: its capture time and when it was presented.
+    last_shown: Option<(u64, u64)>,
+    /// The last accepted unit's timestamp, and whether Sunshine sends processing times.
+    last_pts_us: Option<u64>,
+    processing_seen: bool,
     last_present_ns: u64,
     /// When the oldest unit's frame was first seen finished, until it is taken.
     ready_ns: Option<u64>,
@@ -387,6 +404,13 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             backlog: Backlog::default(),
             standing: Standing::default(),
             pacer: Pacer::new(1_000_000_000 / u64::from(config.fps.max(1))),
+            timestamps: Timestamps::new(1_000_000_000 / u64::from(config.fps.max(1))),
+            pending_pts_us: 0,
+            pending_repeat: false,
+            pending_missed: 0,
+            last_shown: None,
+            last_pts_us: None,
+            processing_seen: false,
             last_present_ns: 0,
             ready_ns: None,
             frame_ns: 1_000_000_000 / u64::from(config.fps.max(1)),
@@ -514,7 +538,9 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                     pts_us: header.pts_us,
                     received_us,
                     submitted_ns,
+                    processed: false,
                 });
+                self.last_pts_us = Some(header.pts_us);
                 self.stats.accepted_units += 1;
                 self.stats.accepted_bytes += bytes.len() as u64;
                 if stream_stats::vrr() {
@@ -906,11 +932,11 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             Err(error) => return Err(self.fail(Error::Renderer(error))),
         }
         self.stats.kept += 1;
-        self.waiting(kept.arrival, kept.timing);
+        self.waiting(kept.arrival, kept.timing, kept.pts_us, kept.repeat);
         Ok(true)
     }
 
-    fn waiting(&mut self, arrival: Option<u64>, timing: DecoderTiming) {
+    fn waiting(&mut self, arrival: Option<u64>, timing: DecoderTiming, pts_us: u64, repeat: bool) {
         if self.pending {
             self.stats.caught_up += 1;
             stream_stats::discarded();
@@ -918,6 +944,58 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         self.pending = true;
         self.pending_arrival = arrival;
         self.pending_timing = Some(timing);
+        self.pending_pts_us = pts_us;
+        self.pending_repeat = repeat;
+        self.pending_missed = 0;
+        if !repeat {
+            self.captured(pts_us);
+        }
+    }
+
+    /// How far the present gap from the last new frame was from their capture gap, for frames
+    /// one or two periods apart: what the panel can show as it came.
+    fn spacing(&mut self) {
+        if self.pending_repeat {
+            return;
+        }
+        let shown = (self.pending_pts_us, self.last_present_ns);
+        if let Some((capture_us, present_ns)) = self.last_shown.replace(shown)
+            && shown.0 > capture_us
+            && (1..=2).contains(&self.timestamps.periods(capture_us, shown.0))
+        {
+            let present_gap = (shown.1 - present_ns) as i64;
+            let capture_gap = ((shown.0 - capture_us) * 1000) as i64;
+            stream_stats::spacing(present_gap - capture_gap);
+        }
+    }
+
+    /// Sunshine's processing time for the unit just accepted: it holds a captured frame. Its
+    /// repeats of the last frame come with none and carry their send time as timestamp.
+    fn processed(&mut self, host_us: u32) {
+        stream_stats::host_processing(host_us);
+        self.processing_seen = true;
+        let last = self.last_pts_us;
+        if let Some(arrival) = self
+            .arrivals
+            .iter_mut()
+            .flatten()
+            .find(|arrival| Some(arrival.pts_us) == last)
+        {
+            arrival.processed = true;
+        }
+    }
+
+    /// Counts the frame's capture gap. One skipped capture, a game under the stream's rate on
+    /// a host that sends only new frames, is passed over by Smooth motion's clock; a longer gap
+    /// is beyond what the panel shows as it came, and the frame goes at once as before.
+    fn captured(&mut self, pts_us: u64) {
+        let Some(periods) = self.timestamps.captured(pts_us) else {
+            return;
+        };
+        stream_stats::capture_gap(periods);
+        if periods == 2 {
+            self.pending_missed = 1;
+        }
     }
 
     /// Takes the oldest frame not shown yet so the next present shows it: the kept one, or a
@@ -980,6 +1058,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             return Err(self.fail(Error::Decoder(decoder::Error::Invalid)));
         };
         let arrival = self.arrivals[index].unwrap().received_us;
+        let repeat = self.processing_seen && !self.arrivals[index].unwrap().processed;
         let submitted_ns = self.arrivals[index].unwrap().submitted_ns;
         let decoded_ns = platform::now_ns();
         let ready_ns = self.ready_ns.take().unwrap_or(decoded_ns);
@@ -1035,6 +1114,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                     layout,
                     arrival,
                     timing,
+                    pts_us: info.pts_us,
+                    repeat,
                 });
                 return Ok(true);
             }
@@ -1048,7 +1129,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         {
             platform::log(&format!("video: shown {source} {layout:?} {detail:?}"));
         }
-        self.waiting(arrival, timing);
+        self.waiting(arrival, timing, info.pts_us, repeat);
         Ok(true)
     }
 
@@ -1094,6 +1175,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                         self.timing.pacing.gap(gap_ns, self.frame_ns);
                     }
                     self.last_frame_ns = self.last_present_ns;
+                    self.spacing();
                     let received_us = self.pending_arrival.take();
                     if let Some(decoder) = self.pending_timing.take() {
                         self.timing.record(received_us, decoder, platform::now_ns());
@@ -1174,7 +1256,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// and reading the socket meanwhile. A frame a drain brought forward, or one with another
     /// kept behind it, is part of a queue and shown at once. A unit that comes while the
     /// decoder is empty goes in at once, so its decode runs under the hold rather than after
-    /// the turn; it goes in behind nothing, so `Standing` does not count it.
+    /// the turn; it goes in behind nothing, so `Standing` does not count it. After a skipped
+    /// capture the clock moves on a tick, so the frame keeps the host's gap.
     fn pace(&mut self, renderer: &mut Renderer, audio: &mut dyn Pump, queued: bool) {
         let now_ns = platform::now_ns();
         let hold_ns = match queued {
@@ -1183,6 +1266,11 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 0
             }
             false => {
+                let missed = core::mem::take(&mut self.pending_missed);
+                if missed != 0 {
+                    self.pacer.skip(missed);
+                    stream_stats::skipped_tick();
+                }
                 let error_ns = self.pacer.error_ns(now_ns);
                 if error_ns.unsigned_abs() > self.pacer.period_ns() / 2 {
                     stream_stats::off_tick(error_ns < 0);
@@ -1196,7 +1284,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         loop {
             let left_ns = until_ns.saturating_sub(platform::now_ns());
             if left_ns == 0 {
-                return;
+                break;
             }
             platform::sleep_ns(left_ns.min(SLICE_NS));
             pump(audio);
@@ -1206,6 +1294,9 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                     self.submit_held(renderer, header, bytes, received_us, host_us)
                 });
             }
+        }
+        if hold_ns != 0 {
+            stream_stats::oversleep(platform::now_ns() - until_ns);
         }
     }
 
@@ -1224,7 +1315,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
         match self.submit_timed(header, bytes, received_us) {
             Ok(()) => {
                 if let Some(host_us) = host_us {
-                    stream_stats::host_processing(host_us);
+                    self.processed(host_us);
                 }
                 moonlight_nx2_app::media::Submit::Accepted
             }
@@ -1506,7 +1597,7 @@ impl<B: Backend<N>, const N: usize> moonlight_nx2_app::media::Decoder for Tick<'
     }
 
     fn host_processing(&mut self, host_us: u32) {
-        stream_stats::host_processing(host_us);
+        self.video.processed(host_us);
     }
 
     fn poll(&mut self) -> moonlight_nx2_app::media::Poll {

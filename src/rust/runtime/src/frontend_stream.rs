@@ -564,6 +564,10 @@ impl Stream {
             "stream: {}",
             crate::stream_stats::take_pacing_text()
         ));
+        log(&format!(
+            "stream: {}",
+            crate::stream_stats::take_timestamps_text()
+        ));
         if let Some(overruns) = crate::stream_stats::take_overruns_text() {
             log(&format!("stream: {overruns}"));
         }

@@ -4,7 +4,7 @@
 extern crate alloc;
 
 use alloc::{format, string::String};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use moonlight_nx2_core::stats::StreamStats;
 
 const FIELDS: usize = 24;
@@ -590,6 +590,84 @@ pub fn held(hold_ns: u64) {
     HOLDS.fetch_add(1, Ordering::Relaxed);
     HOLD_SUM_US.fetch_add(u64::from(hold_us), Ordering::Relaxed);
     HOLD_MAX_US.fetch_max(hold_us, Ordering::Relaxed);
+}
+
+static CAPTURE_GAPS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static SKIPPED_TICKS: AtomicU32 = AtomicU32::new(0);
+static OVERSLEEPS: AtomicU32 = AtomicU32::new(0);
+static OVERSLEEP_SUM_US: AtomicU64 = AtomicU64::new(0);
+static OVERSLEEP_MAX_US: AtomicU32 = AtomicU32::new(0);
+static SPACINGS: AtomicU32 = AtomicU32::new(0);
+static SPACING_SUM_US: AtomicI64 = AtomicI64::new(0);
+static SPACING_SQUARES: AtomicU64 = AtomicU64::new(0);
+static SPACING_MAX_US: AtomicU32 = AtomicU32::new(0);
+
+/// A delivered frame's capture gap from the one before, in stream periods.
+pub fn capture_gap(periods: u32) {
+    CAPTURE_GAPS[(periods.max(1) - 1).min(3) as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Smooth motion's clock passed over a capture the host skipped.
+pub fn skipped_tick() {
+    SKIPPED_TICKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A new frame's present gap from the last one minus their capture gap.
+pub fn spacing(error_ns: i64) {
+    let error_us = error_ns / 1000;
+    SPACINGS.fetch_add(1, Ordering::Relaxed);
+    SPACING_SUM_US.fetch_add(error_us, Ordering::Relaxed);
+    SPACING_SQUARES.fetch_add(error_us.unsigned_abs().pow(2), Ordering::Relaxed);
+    SPACING_MAX_US.fetch_max(
+        u32::try_from(error_us.unsigned_abs()).unwrap_or(u32::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+/// How far a hold's sleep went past its end.
+pub fn oversleep(over_ns: u64) {
+    let over_us = u32::try_from(over_ns / 1000).unwrap_or(u32::MAX);
+    OVERSLEEPS.fetch_add(1, Ordering::Relaxed);
+    OVERSLEEP_SUM_US.fetch_add(u64::from(over_us), Ordering::Relaxed);
+    OVERSLEEP_MAX_US.fetch_max(over_us, Ordering::Relaxed);
+}
+
+/// The capture side of pacing a second: gaps by 1, 2, 3 and 4 or more periods, ticks Smooth
+/// motion passed over, present gap minus capture gap for new frames one or two periods
+/// apart, and how far holds overslept.
+pub fn take_timestamps_text() -> String {
+    let gaps = CAPTURE_GAPS
+        .each_ref()
+        .map(|count| count.swap(0, Ordering::Relaxed));
+    let spacings = i64::from(SPACINGS.swap(0, Ordering::Relaxed));
+    let spacing_mean = SPACING_SUM_US
+        .swap(0, Ordering::Relaxed)
+        .checked_div(spacings)
+        .unwrap_or(0);
+    let spacing_sd = SPACING_SQUARES
+        .swap(0, Ordering::Relaxed)
+        .checked_div(spacings as u64)
+        .map_or(0, |square| {
+            square
+                .saturating_sub(spacing_mean.unsigned_abs().pow(2))
+                .isqrt()
+        });
+    let oversleeps = u64::from(OVERSLEEPS.swap(0, Ordering::Relaxed));
+    format!(
+        "timestamps capture_gaps 1/2/3/4+={}/{}/{}/{} skipped_ticks={} \
+         spacing_error sd/max us={spacing_sd}/{} oversleep mean/max us={}/{}",
+        gaps[0],
+        gaps[1],
+        gaps[2],
+        gaps[3],
+        SKIPPED_TICKS.swap(0, Ordering::Relaxed),
+        SPACING_MAX_US.swap(0, Ordering::Relaxed),
+        OVERSLEEP_SUM_US
+            .swap(0, Ordering::Relaxed)
+            .checked_div(oversleeps)
+            .unwrap_or(0),
+        OVERSLEEP_MAX_US.swap(0, Ordering::Relaxed)
+    )
 }
 
 /// A finished frame left in the decoder for the next refresh, behind one waiting to be shown.

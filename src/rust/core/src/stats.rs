@@ -328,6 +328,15 @@ impl Pacer {
         self.tick_ns = now_ns + self.period_ns;
     }
 
+    /// The host captured nothing for `missed` ticks before the frame in hand, as a game under
+    /// the stream's rate leaves when the host sends only new frames: the clock passes over them,
+    /// so that frame is held to its own tick instead of shown at once as a late one.
+    pub fn skip(&mut self, missed: u32) {
+        if self.tick_ns != 0 {
+            self.tick_ns += self.period_ns * u64::from(missed);
+        }
+    }
+
     pub fn period_ns(&self) -> u64 {
         self.period_ns
     }
