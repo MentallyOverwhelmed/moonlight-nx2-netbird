@@ -1,3 +1,13 @@
+# moonlight-nx2 1.2.1
+
+Changes since 1.2.0. Needs the latest kaiHEN release.
+
+## Streaming
+- Fixes Wi-Fi power save staying on for the rest of the session after the console slept. On wake the app came back before Wi-Fi did, so turning power save off failed and was never tried again. The app now tries again for about 30 s, and turns it off again each time a stream starts.
+
+## Logs
+- `wlan:` lines for the retries: one when a retry works, one when they give up, and `after retries=N` when another change took over.
+
 # moonlight-nx2 1.2.0
 
 Changes since 1.1.0. Needs the latest kaiHEN release.
