@@ -1,3 +1,17 @@
+# moonlight-nx2 1.2.2
+
+Changes since 1.2.1. Needs the latest kaiHEN release.
+
+## Streaming
+- After a lost frame the app asked for a keyframe again every 33 ms until one came, so one loss could bring several keyframes in a row. A request now stands for 200 ms.
+- Smooth motion: when the PC sends only new frames and the game skips a refresh, the frame after the gap is held to its place instead of shown at once. This needs a Sunshine that sends only new frames, which is proposed upstream and not in a Sunshine release yet. With a regular stream pacing is unchanged.
+  - Not tested on the console against stock Sunshine yet.
+- AMD GPUs with AV1: set Sunshine to `vaapi_rc = cbr` and `vaapi_strict_rc_buffer = enabled`. Its default lets frames grow many times over the average, and the console cannot decode those in time. See NETWORK.md.
+
+## Logs
+- `idr_held` on the `stream: link` line: requests the 200 ms hold kept from repeating.
+- A `stream: timestamps` line each second: capture gaps, `skipped_ticks` and `spacing_error`.
+
 # moonlight-nx2 1.2.1
 
 Changes since 1.2.0. Needs the latest kaiHEN release.

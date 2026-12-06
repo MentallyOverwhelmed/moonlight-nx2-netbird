@@ -50,6 +50,9 @@ settings, in this order, has the most effect.
 - **AMD on Linux (VA-API) with H.264**: set `vaapi_strict_rc_buffer = enabled` in
   `sunshine.conf`. Without it, keyframes after a scene cut can grow far past the bitrate and
   come out blocky or frozen on the console until the next one.
+- **AMD on Linux (VA-API) with AV1**: set `vaapi_rc = cbr` and
+  `vaapi_strict_rc_buffer = enabled`. The default lets frames grow many times over the
+  average, and the console cannot decode those in time.
 - **4K and 120 fps cost latency on the console**: each frame takes longer to decode, so
   1080p60 or 1440p60 answers faster than 4K or 120 fps on the same link. 1440p120 on H.264
   is near the decoder's limit: if the frame counter stays under 120, use 60.
