@@ -68,7 +68,7 @@ pub fn refused_line(open: u32, create: u32) -> String {
 pub const RETRY_MS: [u64; 6] = [500, 1_000, 2_000, 4_000, 8_000, 16_000];
 
 /// Retries an "off" the radio refused, as after a wake before Wi-Fi is back. Only a failed
-/// "off" arms it; focus loss or a later "off" that works ends it.
+/// "off" arms it; any other set ends it, and its line tells how many retries it replaced.
 #[derive(Debug, Default)]
 pub struct Retry {
     armed: bool,
@@ -102,18 +102,19 @@ impl Retry {
         now_ms: u64,
     ) -> Option<String> {
         if reason != Reason::Retry {
-            if !enable {
-                if result == 0 {
-                    self.cancel();
-                } else {
-                    *self = Self {
-                        armed: true,
-                        tries: 0,
-                        due_ms: Some(now_ms + RETRY_MS[0]),
-                    };
-                }
+            let mut line = set_line(reason, enable, result, took_us);
+            if self.armed {
+                line.push_str(&format!(" after retries={}", self.tries));
             }
-            return Some(set_line(reason, enable, result, took_us));
+            self.cancel();
+            if !enable && result != 0 {
+                *self = Self {
+                    armed: true,
+                    tries: 0,
+                    due_ms: Some(now_ms + RETRY_MS[0]),
+                };
+            }
+            return Some(line);
         }
         if !self.armed {
             return None;

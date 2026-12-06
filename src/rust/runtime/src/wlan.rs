@@ -44,12 +44,11 @@ impl PowerSave {
         self.launching = launching;
         if in_focus != self.in_focus {
             self.in_focus = in_focus;
-            if in_focus {
-                request(Reason::FocusBack);
+            request(if in_focus {
+                Reason::FocusBack
             } else {
-                self.retry.cancel();
-                request(Reason::FocusLoss);
-            }
+                Reason::FocusLoss
+            });
         } else if woke && in_focus {
             request(Reason::Wake);
         } else if launched && in_focus {
