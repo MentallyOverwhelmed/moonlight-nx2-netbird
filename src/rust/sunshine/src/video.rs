@@ -22,8 +22,12 @@ const FLAG_EOF: u8 = 0x2;
 const FLAG_SOF: u8 = 0x4;
 const SLOTS: usize = rs::MAX_SHARDS + 1;
 const NONE: u16 = u16::MAX;
-const IDR_RETRY_MIN_US: u64 = 33_000;
-const IDR_RETRY_MAX_US: u64 = 100_000;
+/// How long a keyframe request stands before it is asked again. A requested keyframe
+/// arrived within about 100-130 ms in 99% of the console runs; asking sooner only makes the
+/// host encode a second one.
+pub const IDR_HOLD_US: u64 = 200_000;
+/// The repeat interval before the hold: an ask held past it is a keyframe the hold saved.
+pub const IDR_OLD_REPEAT_US: u64 = 33_000;
 const OOS_COOLDOWN_US: u64 = 300_000_000;
 
 #[derive(Clone, Copy)]
@@ -35,15 +39,6 @@ pub struct Config {
     pub key: Option<[u8; 16]>,
     /// Ring capacity for complete access units.
     pub frame_bytes: usize,
-    /// Negotiated frame rate, which paces repeated keyframe requests.
-    pub fps: u16,
-}
-
-/// Two frame periods: a lost request is retried before the stream stalls for long, without
-/// asking again for a keyframe the host is still encoding.
-fn idr_retry_us(fps: u16) -> u64 {
-    let period = 1_000_000 / u64::from(fps.max(1));
-    (2 * period).clamp(IDR_RETRY_MIN_US, IDR_RETRY_MAX_US)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +114,9 @@ pub struct Stats {
     pub stall_drops: u64,
     pub oversize: u64,
     pub idr_requests: u64,
+    /// Requests the hold kept from being repeated: at most one each, counted once an ask is
+    /// held past `IDR_OLD_REPEAT_US`.
+    pub idr_held: u64,
 }
 
 /// Count, spread and extremes of a window of values, kept relative to the first so that a
@@ -403,7 +401,7 @@ impl Receiver {
             block: Block::default(),
             current_frame: 1,
             workspace: Workspace::new(),
-            depack: Depacketizer::new(idr_retry_us(config.fps)),
+            depack: Depacketizer::new(),
             ring: Ring::new(config.frame_bytes),
             clock: Clock90k::default(),
             stats: Stats::default(),
@@ -850,7 +848,7 @@ struct Depacketizer {
     last_stream_index: u32,
     waiting_for_idr: bool,
     last_idr_request_us: Option<u64>,
-    idr_retry_us: u64,
+    repeat_held: bool,
     keyframe: bool,
     last_payload_length: u16,
     host_latency: u16,
@@ -861,13 +859,13 @@ struct Depacketizer {
 }
 
 impl Depacketizer {
-    fn new(idr_retry_us: u64) -> Self {
+    fn new() -> Self {
         Self {
             next_frame: 1,
             last_stream_index: u32::MAX,
             waiting_for_idr: true,
             last_idr_request_us: None,
-            idr_retry_us,
+            repeat_held: false,
             keyframe: false,
             last_payload_length: 0,
             host_latency: 0,
@@ -877,14 +875,25 @@ impl Depacketizer {
         }
     }
 
+    /// Asks for a keyframe unless a request still stands: the keyframe on its way also
+    /// repairs a loss seen meanwhile.
     fn request_idr<E: Events>(&mut self, stats: &mut Stats, now_us: u64, events: &mut E) {
-        let due = self
+        let stood_us = self
             .last_idr_request_us
-            .is_none_or(|last| now_us.saturating_sub(last) >= self.idr_retry_us);
-        if due {
-            self.last_idr_request_us = Some(now_us);
-            stats.idr_requests += 1;
-            events.request_idr();
+            .map(|last| now_us.saturating_sub(last));
+        match stood_us {
+            Some(stood) if stood < IDR_HOLD_US => {
+                if stood >= IDR_OLD_REPEAT_US && !self.repeat_held {
+                    self.repeat_held = true;
+                    stats.idr_held += 1;
+                }
+            }
+            _ => {
+                self.last_idr_request_us = Some(now_us);
+                self.repeat_held = false;
+                stats.idr_requests += 1;
+                events.request_idr();
+            }
         }
     }
 
@@ -1054,6 +1063,9 @@ impl Depacketizer {
                     self.mark_lost(frame, frame, stats, now_us, events);
                     return;
                 }
+            }
+            if self.keyframe {
+                self.last_idr_request_us = None;
             }
             self.waiting_for_idr = false;
             let mut gap_us = None;

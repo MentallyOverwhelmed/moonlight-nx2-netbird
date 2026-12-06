@@ -219,7 +219,7 @@ pub fn link_line(now: &video::Stats, before: &video::Stats) -> String {
     format!(
         "stream: link packets={} missing={} recovered={} unrecoverable_blocks={} \
          frames_lost={} waiting_drops={} stall_drops={} oversize={} idr_requests={} \
-         invalid={} rejected={} undecryptable={}",
+         idr_held={} invalid={} rejected={} undecryptable={}",
         delta(|s| s.packets),
         delta(|s| s.missing),
         delta(|s| s.fec_recovered),
@@ -229,6 +229,7 @@ pub fn link_line(now: &video::Stats, before: &video::Stats) -> String {
         delta(|s| s.stall_drops),
         delta(|s| s.oversize),
         delta(|s| s.idr_requests),
+        delta(|s| s.idr_held),
         delta(|s| s.invalid),
         delta(|s| s.rejected),
         delta(|s| s.undecryptable),
