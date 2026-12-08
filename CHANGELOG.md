@@ -1,3 +1,15 @@
+# moonlight-nx2 1.2.3
+
+Changes since 1.2.2. Needs the latest kaiHEN release.
+
+## Streaming
+- Docked, the stream no longer stutters for stretches of several minutes, with a repeated and a skipped frame up to once a second. The PC's frames came right at the point where the app reads them once a refresh, and the two clocks drift so slowly that a stream stayed there for minutes. When a frame comes in late at that point, the app now keeps one spare frame for 10 s, so the next late one still has something to show. Near that point the picture is one frame later, about 10 ms more latency. Handheld with VRR is unchanged.
+  - Measured docked at 1080p60 through a capture card. Not tested handheld.
+  - Whether a 10 s hold costs less latency than a 30 s one just off that point is not settled yet.
+
+## Logs
+- `edge splits/refreshes` on the `stream: pacing` line: late frames at the read point, and refreshes the spare frame was kept.
+
 # moonlight-nx2 1.2.2
 
 Changes since 1.2.1. Needs the latest kaiHEN release.
