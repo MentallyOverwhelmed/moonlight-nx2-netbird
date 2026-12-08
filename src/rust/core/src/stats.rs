@@ -170,6 +170,10 @@ pub const DRAIN_FRAMES: usize = 1;
 /// Refreshes after a drain before the next may come, so a deeper backlog is caught up on
 /// gently, one frame at a time, instead of in a cluster of skips.
 pub const BACKLOG_REST: u32 = 30;
+/// Refreshes a one-frame backlog is kept after the last split read. On the edge reads split
+/// every few seconds and the frame stays; a few refreshes off it they split once in tens of
+/// seconds, and holding the frame between those costs a refresh of latency for nothing.
+pub const EDGE_TURNS: u32 = 600;
 
 /// Whether finished frames queue up in the decoder. With the stream at the display's rate one
 /// unit goes in and one frame comes out each refresh, so the units a burst queued are never
@@ -178,18 +182,42 @@ pub const BACKLOG_REST: u32 = 30;
 pub struct Backlog {
     turns: u32,
     rest: u32,
+    edge: u32,
+    reads: [u32; 2],
 }
 
 impl Backlog {
-    /// One refresh, showing a frame that waited `waited_ns` in the decoder, `behind` when
-    /// another finished frame waits after it. True on the `BACKLOG_TURNS`th such refresh in a
-    /// row whose frame waited over `refresh_ns`, when up to `DRAIN_FRAMES` behind should be
-    /// dropped, and never within `BACKLOG_REST` refreshes of the last time.
-    pub fn turn(&mut self, waited_ns: u64, refresh_ns: u64, behind: bool) -> bool {
+    /// The units the refresh's socket read put in the decoder. Units that come on the edge of
+    /// the read split around it: one comes just after its read and goes in with the next, the
+    /// refresh between them has nothing new and the next reads two. The frame they leave
+    /// behind is what covers the next split, so dropping it brings a repeat. True on a split:
+    /// two units right after a read of none, itself after a read of some. A stall of the host
+    /// reads none for longer or brings more at once, and drains as a burst.
+    pub fn read(&mut self, units: u32) -> bool {
+        let split = units == 2 && self.reads[1] == 0 && self.reads[0] != 0;
+        self.reads = [self.reads[1], units];
+        if split {
+            self.edge = EDGE_TURNS;
+        }
+        split
+    }
+
+    /// Whether a read split within the last `EDGE_TURNS` refreshes.
+    pub fn on_edge(&self) -> bool {
+        self.edge > 0
+    }
+
+    /// One refresh, showing a frame that waited `waited_ns` in the decoder with `behind`
+    /// units after it. True on the `BACKLOG_TURNS`th such refresh in a row whose frame waited
+    /// over `refresh_ns`, when up to `DRAIN_FRAMES` behind should be dropped, and never within
+    /// `BACKLOG_REST` refreshes of the last time. On the edge one frame behind is kept.
+    pub fn turn(&mut self, waited_ns: u64, refresh_ns: u64, behind: usize) -> bool {
         if self.rest > 0 {
             self.rest -= 1;
         }
-        if !behind || waited_ns <= refresh_ns {
+        let keep = self.edge > 0 && behind < 2;
+        self.edge = self.edge.saturating_sub(1);
+        if behind == 0 || waited_ns <= refresh_ns || keep {
             self.turns = 0;
             return false;
         }

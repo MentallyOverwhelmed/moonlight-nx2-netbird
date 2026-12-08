@@ -328,6 +328,8 @@ pub struct Video<'a, B: Backend<N>, const N: usize = SURFACES> {
     /// Presents in a row that found a frame waiting and the decoder full.
     late_turns: u32,
     backlog: Backlog,
+    /// Units put in the decoder since the last present, without VRR.
+    units_read: u32,
     standing: Standing,
     pacer: Pacer,
     timestamps: Timestamps,
@@ -402,6 +404,7 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             queue: DecoderQueue::default(),
             late_turns: 0,
             backlog: Backlog::default(),
+            units_read: 0,
             standing: Standing::default(),
             pacer: Pacer::new(1_000_000_000 / u64::from(config.fps.max(1))),
             timestamps: Timestamps::new(1_000_000_000 / u64::from(config.fps.max(1))),
@@ -545,6 +548,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
                 self.stats.accepted_bytes += bytes.len() as u64;
                 if stream_stats::vrr() {
                     self.standing.unit(self.decoder.pending_units() >= 2);
+                } else {
+                    self.units_read += 1;
                 }
                 stream_stats::in_flight(self.decoder.pending_units());
                 Ok(())
@@ -1327,7 +1332,8 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
     /// Whether the frame about to be shown is part of a backlog `Backlog` says to drain: it
     /// waited over a refresh and another unit waits behind it. That unit need not have
     /// finished: the drain waits for it within the turn's share, so the last refresh of lag a
-    /// burst leaves is worked off too.
+    /// burst leaves is worked off too. While units come on the edge of the turn's socket read,
+    /// a backlog of one frame is what covers the next late one and is kept.
     /// With VRR a turn waits for its frame instead of for the refresh, so a frame that waited
     /// a refresh is the normal case at the display's rate. There `Standing` says when units
     /// keep going into a decoder that still holds the one before.
@@ -1343,9 +1349,15 @@ impl<'a, B: Backend<N>, const N: usize> Video<'a, B, N> {
             (true, Some(timing)) => timing.waited_ns(),
             _ => 0,
         };
-        let behind =
-            waited_ns > refresh_ns && (self.kept.is_some() || self.decoder.pending_units() != 0);
-        self.backlog.turn(waited_ns, refresh_ns, behind)
+        if self.backlog.read(core::mem::take(&mut self.units_read)) {
+            stream_stats::edge_split();
+        }
+        let behind = usize::from(self.kept.is_some()) + self.decoder.pending_units();
+        let drain = self.backlog.turn(waited_ns, refresh_ns, behind);
+        if self.backlog.on_edge() {
+            stream_stats::edge_refresh();
+        }
+        drain
     }
 
     /// Shows the next finished frame in place of the one queued before it, up to
