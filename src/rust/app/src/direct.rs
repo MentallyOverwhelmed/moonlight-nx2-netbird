@@ -136,6 +136,7 @@ const NO_RANDOM: &str = "The console has no random source";
 const OLD_HOST: &str = "This host is too old for direct pairing; update Sunshine";
 const NO_APP: &str = "Sunshine has no app with that name";
 const OTHER_APP: &str = "Another app is running on this PC; quit it first";
+const TERMINATE_APP_UUID: &str = "E16CBE1B-295D-4632-9A76-EC4180C857D3";
 const NO_CONTROL: &str = "Sunshine's control channel did not answer";
 const NO_CODEC: &str = "Sunshine offers none of the console's codecs";
 const OLD_CONTROL: &str = "This Sunshine cannot encrypt its control stream; update it";
@@ -175,6 +176,9 @@ enum Step {
     AppList,
     Asset,
     Cancel,
+    Terminate {
+        retried: bool,
+    },
     Pair(Stage),
     Launch {
         app: u32,
@@ -732,6 +736,13 @@ impl<D: Dial> DirectLink<D> {
                 )
             }
             Step::Cancel => (true, format!("/cancel?{query}")),
+            Step::Terminate { .. } => (
+                true,
+                format!(
+                    "/launch?{query}&appid=terminate&appuuid={TERMINATE_APP_UUID}\
+                     &rikey=00000000000000000000000000000000&rikeyid=0&localAudioPlayMode=0"
+                ),
+            ),
             Step::Launch { app, resume } => {
                 let (Some(start), Some(key)) = (active.start.as_ref(), active.key.as_ref()) else {
                     return Err(failure("invalid_state", "No start was asked for"));
@@ -908,8 +919,10 @@ impl<D: Dial> DirectLink<D> {
             }
             Step::Cancel => match serverinfo::parse(body) {
                 Err(serverinfo::Error::Status(401)) => failure("not_paired", LISTED),
+                _ if matches!(job, Job::Quit) => Next::Call(Step::Terminate { retried: false }),
                 _ => Next::Call(Step::SecureInfo),
             },
+            Step::Terminate { retried } => terminate_next(body, retried),
             Step::Pair(_) => self.paired_step(body, files),
             Step::Launch { resume, .. } => match launch::parse(body, resume) {
                 Ok(port) => {
@@ -1310,6 +1323,25 @@ impl<D: Dial> Link for DirectLink<D> {
     }
 }
 
+fn terminate_next(body: &str, retried: bool) -> Next {
+    let status = moonlight_nx2_sunshine::xml::root_status(body);
+    if let Some((_, message)) = &status
+        && message.contains("terminated")
+    {
+        return Next::Call(Step::SecureInfo);
+    }
+    if let Some((410, message)) = &status
+        && !retried
+        && message.contains("confirm")
+    {
+        return Next::Call(Step::Terminate { retried: true });
+    }
+    match status {
+        Some((401, _)) => failure("not_paired", LISTED),
+        _ => failure("backend_failed", "Sunshine did not close the app"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1320,6 +1352,24 @@ mod tests {
             panic!("not a reply");
         };
         reply::decode(*kind, 1, payload.as_bytes())
+    }
+
+    #[test]
+    fn terminate_confirmation_is_retried_once() {
+        let prompt = r#"<root status_code="410" status_message="This will close the active stream but leave Remote Monitor and Remote Input connected. Launch Terminate again within 60 seconds to confirm this was intentional."/>"#;
+        let done = r#"<root status_code="410" status_message="Active stream terminated. Remote Monitor and Remote Input remain connected."/>"#;
+        assert!(matches!(
+            terminate_next(prompt, false),
+            Next::Call(Step::Terminate { retried: true })
+        ));
+        assert!(matches!(
+            terminate_next(prompt, true),
+            Next::Reply(Kind::Error, _)
+        ));
+        assert!(matches!(
+            terminate_next(done, false),
+            Next::Call(Step::SecureInfo)
+        ));
     }
 
     #[test]

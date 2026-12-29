@@ -1,10 +1,51 @@
-# moonlight-nx2
+# Moonlight NX2 for NetBird
 
-Stream PC games from Sunshine to Nintendo Switch 2, with controller, touch and stereo audio.
+Stream PC games from Sunshine to **Nintendo Switch 2** over your local network or through **NetBird**, with controller, touch, 120 Hz / 4K hardware video decoding (AV1 / H.264), and stereo audio — all inside a single `.nro` without a background sysmodule.
 
-The app is a homebrew NRO written in Rust (`src/rust`). It talks to Sunshine itself over
-the Moonlight protocol and decodes AV1 or H.264 with the console's video decoder. Nothing
-else runs on the PC.
+Built upon **[moonlight-nx2](https://gitlab.com/Azkali/moonlight-nx2)** by
+**[Azkali](https://gitlab.com/Azkali)**. Its NetBird client is built against
+**[ThinNetBird](https://github.com/MentallyOverwhelmed/ThinNetBird)**, its own NetBird client.
+
+## Preview
+
+![NetBird settings panel](netbird-ui-preview.png)
+
+| Sign in | SSO with QR |
+| --- | --- |
+| <img src="src/rust/ui/tests/golden/sign-in-chooser.png" width="480"> | <img src="src/rust/ui/tests/golden/sso-qr-in-subview.png" width="480"> |
+| **Connected** | **Peers** |
+| <img src="src/rust/ui/tests/golden/configured.png" width="480"> | <img src="src/rust/ui/tests/golden/peers.png" width="480"> |
+| **Subnet routes** | **Exit node** |
+| <img src="src/rust/ui/tests/golden/subnet-routes.png" width="480"> | <img src="src/rust/ui/tests/golden/exit-node.png" width="480"> |
+
+---
+
+## Built-in NetBird VPN
+
+The full NetBird client (userspace WireGuard, direct P2P ICE/STUN with relay fallback,
+management and signal clients) runs inside the Moonlight process, with a native
+**Settings -> NetBird** panel:
+
+- **NetBird VPN toggle:** start, pause or reconnect the VPN.
+- **Setup key:** reusable NetBird setup key entered with the console keyboard.
+- **Management URL:** official `https://api.netbird.io` or your self-hosted NetBird server.
+- **Hostname:** the name this console shows in your NetBird network.
+- **Subnet routes:** switch all advertised routes on/off, then choose individual routes from
+  the peers that advertise them.
+- **Direct P2P / relay:** direct ICE connectivity checks with host and server-reflexive
+  (STUN) candidates, automatically falling back to the NetBird relay when no direct path
+  is available.
+- **Exit node:** pick None or one of the peers advertising an exit node.
+- **Peers:** view every peer in the network with its overlay IPs and Direct / Relay / Idle
+  tunnel state.
+- **SSO with QR:** Device Authorization Flow shows a phone-scannable QR code, persists the
+  resulting access token and signs in without typing a setup key.
+- **Excluded routes:** comma-separated IPv4/IPv6 CIDRs kept outside the tunnel (for example `192.168.0.0/16,10.0.0.0/8`).
+
+Settings and the generated peer identity are stored under `sdmc:/switch/moonlight-nx2/`
+(`netbird.ini` and `netbird.state`). NetBird overlay traffic is intercepted at the socket
+layer and carried through the tunnel; local LAN destinations outside the selected routes
+stay on Horizon BSD sockets, so Sunshine discovery and normal LAN streaming keep working.
 
 ## Build
 
@@ -102,7 +143,7 @@ never collides with the old entry.
 
 For router, PC and Sunshine settings that keep the stream smooth, see [NETWORK.md](NETWORK.md).
 
-- **Codec**: AV1 needs a GPU that encodes it. If Sunshine cannot, pick H.264 in Settings.
+- **Codec (`H.264` recommended)**: By default the codec selector starts on **AV1**, which may fail to start or decode depending on the host GPU / Sunshine encoder setup. If a stream fails to start with **AV1**, go to **Settings -> Picture -> Video codec** and switch it to **H.264**.
 - **Touch**: enable **Native Pen/Touch Support** under Input
   ([`native_pen_touch`](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#native_pen_touch)).
   On Linux Sunshine also needs access to uinput, for touch and for the controllers.
@@ -111,6 +152,12 @@ For router, PC and Sunshine settings that keep the stream smooth, see [NETWORK.m
   119.88 fps (120000/1001) so the PC stays just under the screen. Give the PC's display a
   119.88 Hz mode too: at 120.00 Hz the capture repeats or skips a frame about every 8 s. A
   Sunshine that does not know the request ignores it and streams 120.00.
+
+## Known issues
+
+- **AV1 codec stream failure (use H.264 instead):**
+  - On hardware testing, launching a stream with the default **AV1** codec can fail to connect or decode.
+  - **Workaround:** Open **Settings -> Picture -> Video codec** and change it from **AV1** to **H.264** before starting a stream.
 
 ## Stream controls
 
@@ -203,6 +250,11 @@ Civilization VII payload, Node service and C helper this app replaced.
 
 ## Credits
 
+- **NetBird VPN Integration (native userspace WireGuard + Moonlight UI)**: **MentallyOverwhelmed**.
+- **Super Moonlight NX2**: **David Kalil Braga** ([@davidkalil10](https://github.com/davidkalil10)).
+- **[moonlight-nx2](https://gitlab.com/Azkali/moonlight-nx2)**: Created by **[Azkali](https://gitlab.com/Azkali)**.
+- **[smoltcp](https://github.com/smoltcp-rs/smoltcp)** and **[rustls](https://github.com/rustls/rustls)** — userspace TCP/IP stack and TLS.
+- **[tailscale-rs](https://github.com/tailscale/tailscale-rs)** — vendored subset (BSD-3-Clause, see `src/rust/third_party/tailscale-rs/VENDORED.md`) used for WireGuard and crypto building blocks.
 - [Moonlight](https://moonlight-stream.org/) — [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) and [moonlight-embedded](https://github.com/moonlight-stream/moonlight-embedded).
 - [Sunshine](https://github.com/LizardByte/Sunshine) — game streaming host.
 - [ENet](https://github.com/cgutman/enet) — networking.
@@ -210,10 +262,8 @@ Civilization VII payload, Node service and C helper this app replaced.
 
 ## Special thanks
 
-To [ave](https://gitlab.com/a), who made this possible.
-
-Thanks to kurumuz for [kaiHEN](https://github.com/ouncebrew/kaihen) and the
-[ounce SDK](https://github.com/ouncebrew/ounce-devkit), which make this app possible.
+- **[Azkali](https://gitlab.com/Azkali)** for creating [moonlight-nx2](https://gitlab.com/Azkali/moonlight-nx2).
+- **[ave](https://gitlab.com/a)** and **kurumuz** for [kaiHEN](https://github.com/ouncebrew/kaihen) and the [ounce SDK](https://github.com/ouncebrew/ounce-devkit), which make Nintendo Switch 2 homebrew possible.
 
 ## Licence
 
@@ -221,4 +271,9 @@ See [LICENSE](LICENSE) and the [font licence](src/rust/ui/fonts/OFL.txt).
 
 ## Support
 
-If you enjoy moonlight-nx2, you can support my work on [Ko-fi](https://ko-fi.com/azkali).
+If you find **Super Moonlight NX2** and our Nintendo Switch 2 homebrew ports useful, consider buying me a coffee to support continued development and maintenance:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/davidkalil10)
+
+👉 **[https://ko-fi.com/davidkalil10](https://ko-fi.com/davidkalil10)**
+

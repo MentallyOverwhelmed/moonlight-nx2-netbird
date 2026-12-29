@@ -27,3 +27,6 @@ pub mod store;
 pub mod text;
 pub mod theme;
 pub mod uppercase;
+
+#[cfg(test)]
+mod preview;

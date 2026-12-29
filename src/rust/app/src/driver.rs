@@ -213,6 +213,7 @@ impl Driver {
                 kind: IntentKind::StopStream,
                 host: None,
                 app: None,
+                value: 0,
             };
             self.dispatch_intent(ui, &stop);
         }
@@ -437,6 +438,7 @@ impl Driver {
                         kind: IntentKind::StopStream,
                         host: None,
                         app: None,
+                        value: 0,
                     },
                     &options,
                 );

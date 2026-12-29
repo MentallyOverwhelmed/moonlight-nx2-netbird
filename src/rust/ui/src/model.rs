@@ -92,6 +92,21 @@ pub mod item {
     pub const TOGGLE_JOYCON_MOUSE: u32 = 25;
     pub const TOGGLE_VIRTUAL_PAD: u32 = 26;
     pub const TOGGLE_POWER: u32 = 27;
+    pub const NETBIRD_TOGGLE: u32 = 34;
+    pub const NETBIRD_SETUP_KEY: u32 = 35;
+    pub const NETBIRD_MANAGEMENT_URL: u32 = 36;
+    pub const NETBIRD_HOSTNAME: u32 = 37;
+    pub const NETBIRD_ROUTES: u32 = 38;
+    pub const NETBIRD_EXIT_NODE: u32 = 39;
+    pub const NETBIRD_EXCLUDED_ROUTES: u32 = 40;
+    pub const NETBIRD_SSO: u32 = 41;
+    pub const NETBIRD_PEERS: u32 = 42;
+    pub const NETBIRD_LOGOUT: u32 = 43;
+    pub const NETBIRD_SSO_CHOICE: u32 = 44;
+    pub const NETBIRD_KEY_CHOICE: u32 = 45;
+    pub const NETBIRD_ROUTE_ITEM: u32 = 500;
+    pub const NETBIRD_EXIT_ITEM: u32 = 600;
+    pub const NETBIRD_EXIT_OFF: u32 = 599;
     pub const CATEGORY: u32 = 50000;
     pub const HOST: u32 = 10000;
     pub const APP: u32 = 20000;
@@ -275,6 +290,17 @@ pub enum IntentKind {
     SaveExtras,
     ExportLogs,
     ShowKeyboard,
+    NetbirdToggle,
+    NetbirdSetupKey,
+    NetbirdManagementUrl,
+    NetbirdHostname,
+    NetbirdRoutes,
+    NetbirdExitNode,
+    NetbirdExcludedRoutes,
+    NetbirdSso,
+    NetbirdLogout,
+    NetbirdToggleRoute,
+    NetbirdSelectExit,
 }
 
 impl IntentKind {
@@ -302,6 +328,17 @@ impl IntentKind {
             "saveExtras",
             "exportLogs",
             "showKeyboard",
+            "netbirdToggle",
+            "netbirdSetupKey",
+            "netbirdManagementUrl",
+            "netbirdHostname",
+            "netbirdRoutes",
+            "netbirdExitNode",
+            "netbirdExcludedRoutes",
+            "netbirdSso",
+            "netbirdLogout",
+            "netbirdToggleRoute",
+            "netbirdSelectExit",
         ][self as usize]
     }
 }
@@ -312,6 +349,8 @@ pub struct Intent {
     pub host: Option<Host>,
     /// Set for `Launch` only.
     pub app: Option<App>,
+    /// Row index for NetBird route/exit selection.
+    pub value: i32,
 }
 
 /// What one event did: whether the page needs rebuilding and the host work to start.
@@ -327,10 +366,15 @@ impl Step {
     }
 
     fn add(&mut self, kind: IntentKind, host: Option<Host>) {
+        self.add_value(kind, host, 0);
+    }
+
+    fn add_value(&mut self, kind: IntentKind, host: Option<Host>, value: i32) {
         self.add_intent(Intent {
             kind,
             host,
             app: None,
+            value,
         });
     }
 
@@ -344,7 +388,7 @@ impl Step {
 /// How many PCs remember the app last started on them.
 const PLAYED: usize = MAX_HOSTS;
 /// Settings categories, in the order the page lists them.
-pub const CATEGORIES: u8 = 4;
+pub const CATEGORIES: u8 = 5;
 
 /// What the badge over the video shows: nothing, the stream mode, or the mode with the live
 /// frame counter.
@@ -423,6 +467,8 @@ pub struct Model {
     console_dark: Option<bool>,
     readout: Readout,
     stream: StreamReadout,
+    netbird: crate::readout::NetbirdReadout,
+    netbird_view: u8,
     resume: Option<Resume>,
     resume_pending: bool,
     forgetting: bool,
@@ -545,6 +591,8 @@ impl Model {
             console_dark: None,
             readout: Readout::default(),
             stream: StreamReadout::default(),
+            netbird: crate::readout::NetbirdReadout::default(),
+            netbird_view: 0,
             resume: None,
             resume_pending: false,
             forgetting: false,
@@ -695,6 +743,20 @@ impl Model {
     pub fn set_readout(&mut self, readout: Readout) -> bool {
         let changed = self.readout != readout;
         self.readout = readout;
+        changed
+    }
+
+    pub fn netbird(&self) -> &crate::readout::NetbirdReadout {
+        &self.netbird
+    }
+
+    pub fn netbird_view(&self) -> u8 {
+        self.netbird_view
+    }
+
+    pub fn set_netbird(&mut self, netbird: crate::readout::NetbirdReadout) -> bool {
+        let changed = self.netbird != netbird;
+        self.netbird = netbird;
         changed
     }
 
@@ -1128,6 +1190,7 @@ impl Model {
                     .filter(|category| *category < CATEGORIES);
                 if let Some(category) = category.filter(|category| *category != self.category) {
                     self.category = category;
+                    self.netbird_view = 0;
                     step.changed = true;
                 }
             }
@@ -1431,6 +1494,7 @@ impl Model {
             kind: IntentKind::Launch,
             host: self.host,
             app: Some(app),
+            value: 0,
         });
         if played {
             step.add(IntentKind::SaveExtras, None);
@@ -1543,7 +1607,12 @@ impl Model {
         }
 
         match op {
+            Op::B if self.category == 4 && self.netbird_view != 0 => {
+                self.netbird_view = 0;
+                step.changed = true;
+            }
             Op::B => {
+                self.netbird_view = 0;
                 self.screen = self.from;
                 step.changed = true;
             }
@@ -1554,6 +1623,68 @@ impl Model {
             }
             Op::X if self.network_test => step.add(IntentKind::TestNetwork, self.host),
             Op::A if item == item::EXPORT_LOGS => step.add(IntentKind::ExportLogs, None),
+            Op::A if item == item::NETBIRD_TOGGLE => step.add(IntentKind::NetbirdToggle, None),
+            Op::A if item == item::NETBIRD_SETUP_KEY => step.add(IntentKind::NetbirdSetupKey, None),
+            Op::A if item == item::NETBIRD_MANAGEMENT_URL => {
+                step.add(IntentKind::NetbirdManagementUrl, None)
+            }
+            Op::A if item == item::NETBIRD_HOSTNAME => step.add(IntentKind::NetbirdHostname, None),
+            Op::A if item == item::NETBIRD_ROUTES && self.netbird_view == 1 => {
+                step.add(IntentKind::NetbirdRoutes, None)
+            }
+            Op::A if item == item::NETBIRD_ROUTES => {
+                self.netbird_view = 1;
+                step.changed = true;
+            }
+            Op::A if item == item::NETBIRD_EXIT_NODE && self.netbird_view == 0 => {
+                self.netbird_view = 2;
+                step.changed = true;
+            }
+            Op::A if item == item::NETBIRD_SSO => {
+                self.netbird_view = 4;
+                step.changed = true;
+            }
+            Op::A if item == item::NETBIRD_SSO_CHOICE && self.netbird_view == 4 => {
+                step.add(IntentKind::NetbirdSso, None)
+            }
+            Op::A if item == item::NETBIRD_KEY_CHOICE && self.netbird_view == 4 => {
+                self.netbird_view = 0;
+                step.changed = true;
+                step.add(IntentKind::NetbirdSetupKey, None)
+            }
+            Op::A if item == item::NETBIRD_PEERS => {
+                self.netbird_view = 3;
+                step.changed = true;
+            }
+            Op::A if item == item::NETBIRD_EXIT_OFF && self.netbird_view == 2 => {
+                step.add_value(IntentKind::NetbirdSelectExit, None, -1)
+            }
+            Op::A
+                if self.netbird_view == 1
+                    && item >= item::NETBIRD_ROUTE_ITEM
+                    && item < item::NETBIRD_ROUTE_ITEM + 64 =>
+            {
+                step.add_value(
+                    IntentKind::NetbirdToggleRoute,
+                    None,
+                    (item - item::NETBIRD_ROUTE_ITEM) as i32,
+                )
+            }
+            Op::A
+                if self.netbird_view == 2
+                    && item >= item::NETBIRD_EXIT_ITEM
+                    && item < item::NETBIRD_EXIT_ITEM + 64 =>
+            {
+                step.add_value(
+                    IntentKind::NetbirdSelectExit,
+                    None,
+                    (item - item::NETBIRD_EXIT_ITEM) as i32,
+                )
+            }
+            Op::A if item == item::NETBIRD_EXCLUDED_ROUTES => {
+                step.add(IntentKind::NetbirdExcludedRoutes, None)
+            }
+            Op::A if item == item::NETBIRD_LOGOUT => step.add(IntentKind::NetbirdLogout, None),
             _ => {}
         }
     }
@@ -2281,6 +2412,35 @@ mod app_options_tests {
         let kinds: alloc::vec::Vec<_> = step.intents().map(|i| i.kind).collect();
         assert_eq!(kinds, [IntentKind::Launch, IntentKind::SaveExtras]);
         assert_eq!(model.extras().played.len(), 1);
+    }
+
+    #[test]
+    fn netbird_sections_open_their_own_page_instead_of_toggling_the_vpn() {
+        let mut model = browsing();
+        model.screen = Screen::Settings;
+        model.category = 4;
+        model.netbird_view = 0;
+
+        let step = run(&mut model, Op::A, item::NETBIRD_ROUTES, 0);
+        assert_eq!(model.netbird_view(), 1);
+        assert!(!step.intents().any(|i| i.kind == IntentKind::NetbirdRoutes));
+        let step = run(&mut model, Op::A, item::NETBIRD_ROUTES, 0);
+        assert!(step.intents().any(|i| i.kind == IntentKind::NetbirdRoutes));
+        run(&mut model, Op::B, 0, 0);
+        assert_eq!(model.screen(), Screen::Settings);
+        assert_eq!(model.netbird_view(), 0);
+
+        let step = run(&mut model, Op::A, item::NETBIRD_SSO, 0);
+        assert_eq!(model.netbird_view(), 4);
+        assert!(!step.intents().any(|i| i.kind == IntentKind::NetbirdSso));
+        let step = run(&mut model, Op::A, item::NETBIRD_SSO_CHOICE, 0);
+        assert!(step.intents().any(|i| i.kind == IntentKind::NetbirdSso));
+        let step = run(&mut model, Op::A, item::NETBIRD_KEY_CHOICE, 0);
+        assert_eq!(model.netbird_view(), 0);
+        assert!(
+            step.intents()
+                .any(|i| i.kind == IntentKind::NetbirdSetupKey)
+        );
     }
 
     #[test]

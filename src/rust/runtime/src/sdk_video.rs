@@ -683,6 +683,10 @@ impl Backend for SdkVideo {
 
     fn host_images(&self) -> bool {
         self.high_level()
+            && !matches!(
+                self.config.map(|config| config.codec),
+                Some(moonlight_nx2_core::codec::Codec::Av1)
+            )
     }
 
     fn host_image(&self, surface: usize) -> Option<HostImage> {

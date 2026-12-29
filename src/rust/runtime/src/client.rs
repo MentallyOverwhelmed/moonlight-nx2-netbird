@@ -444,6 +444,7 @@ impl<F: Files + Clone> Client<F> {
             kind: moonlight_nx2_ui::model::IntentKind::StopStream,
             host: None,
             app: None,
+            value: 0,
         };
         self.driver.dispatch_intent(&View(&mut self.bridge), &stop);
     }
@@ -706,11 +707,15 @@ impl<F: Files + Clone> Client<F> {
         effect: &mut impl FnMut(Effect),
     ) -> Result<Frame, Error> {
         let bytes = storage(bytes)?;
+        self.poll_netbird();
         self.bridge.poll(bytes, now_ms.saturating_mul(1_000_000));
         let intents: Vec<_> = self.bridge.take_intents(bridge::MAX_QUEUED).collect();
         for intent in intents {
             if intent.kind == moonlight_nx2_ui::model::IntentKind::SaveExtras {
                 self.save_extras();
+                continue;
+            }
+            if self.handle_netbird_intent(intent.kind, intent.value) {
                 continue;
             }
             self.driver
@@ -758,6 +763,162 @@ impl<F: Files + Clone> Client<F> {
         self.badge.stop(badge_storage(bytes)?);
         self.bridge.close(bytes);
         Ok(())
+    }
+
+    #[cfg(target_os = "none")]
+    fn poll_netbird(&mut self) {
+        #[repr(C)]
+        struct CNetbirdSnapshot {
+            enabled: u8,
+            state: u8,
+            setup_key_set: u8,
+            jwt_token_set: u8,
+            accept_routes: u8,
+            accept_exit_node: u8,
+            peer_count: u32,
+            self_ip: [u8; 48],
+            hostname: [u8; 64],
+            management_url: [u8; 160],
+            excluded_routes: [u8; 192],
+            sso_url: [u8; 256],
+            last_error: [u8; 128],
+            qr_size: u8,
+            qr_modules: [u8; 3721],
+            routes_info: [u8; 2048],
+            exits_info: [u8; 512],
+            peers_info: [u8; 2048],
+        }
+        unsafe extern "C" {
+            fn moonlightNetbirdGetSnapshot(out: *mut CNetbirdSnapshot);
+        }
+        fn c_str<const N: usize>(buf: &[u8]) -> moonlight_nx2_ui::text::Text<N> {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let s = core::str::from_utf8(&buf[..end]).unwrap_or("");
+            moonlight_nx2_ui::text::Text::of(s)
+        }
+        let mut snap = CNetbirdSnapshot {
+            enabled: 0,
+            state: 0,
+            setup_key_set: 0,
+            jwt_token_set: 0,
+            accept_routes: 0,
+            accept_exit_node: 0,
+            peer_count: 0,
+            self_ip: [0; 48],
+            hostname: [0; 64],
+            management_url: [0; 160],
+            excluded_routes: [0; 192],
+            sso_url: [0; 256],
+            last_error: [0; 128],
+            qr_size: 0,
+            qr_modules: [0; 3721],
+            routes_info: [0; 2048],
+            exits_info: [0; 512],
+            peers_info: [0; 2048],
+        };
+        unsafe { moonlightNetbirdGetSnapshot(&mut snap) };
+        self.bridge
+            .set_netbird(moonlight_nx2_ui::readout::NetbirdReadout {
+                enabled: snap.enabled != 0,
+                state: snap.state,
+                setup_key_set: snap.setup_key_set != 0,
+                jwt_token_set: snap.jwt_token_set != 0,
+                accept_routes: snap.accept_routes != 0,
+                accept_exit_node: snap.accept_exit_node != 0,
+                peer_count: snap.peer_count,
+                self_ip: c_str(&snap.self_ip),
+                hostname: c_str(&snap.hostname),
+                management_url: c_str(&snap.management_url),
+                excluded_routes: c_str(&snap.excluded_routes),
+                sso_url: c_str(&snap.sso_url),
+                qr_size: snap.qr_size,
+                qr_modules: snap.qr_modules,
+                routes_info: c_str(&snap.routes_info),
+                exits_info: c_str(&snap.exits_info),
+                peers_info: c_str(&snap.peers_info),
+                last_error: c_str(&snap.last_error),
+            });
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn poll_netbird(&mut self) {}
+
+    #[cfg(target_os = "none")]
+    fn handle_netbird_intent(
+        &mut self,
+        kind: moonlight_nx2_ui::model::IntentKind,
+        value: i32,
+    ) -> bool {
+        use moonlight_nx2_ui::model::IntentKind;
+        unsafe extern "C" {
+            fn moonlightNetbirdToggle();
+            fn moonlightNetbirdPromptSetupKey() -> bool;
+            fn moonlightNetbirdPromptManagementUrl() -> bool;
+            fn moonlightNetbirdPromptHostname() -> bool;
+            fn moonlightNetbirdToggleRoutes() -> bool;
+            fn moonlightNetbirdToggleExitNode() -> bool;
+            fn moonlightNetbirdPromptExcludedRoutes() -> bool;
+            fn moonlightNetbirdStartSso();
+            fn moonlightNetbirdLogout();
+            fn moonlightNetbirdToggleRoute(index: i32) -> bool;
+            fn moonlightNetbirdSelectExit(index: i32) -> bool;
+        }
+        match kind {
+            IntentKind::NetbirdToggle => {
+                unsafe { moonlightNetbirdToggle() };
+                true
+            }
+            IntentKind::NetbirdSetupKey => {
+                unsafe { moonlightNetbirdPromptSetupKey() };
+                true
+            }
+            IntentKind::NetbirdManagementUrl => {
+                unsafe { moonlightNetbirdPromptManagementUrl() };
+                true
+            }
+            IntentKind::NetbirdHostname => {
+                unsafe { moonlightNetbirdPromptHostname() };
+                true
+            }
+            IntentKind::NetbirdRoutes => {
+                unsafe { moonlightNetbirdToggleRoutes() };
+                true
+            }
+            IntentKind::NetbirdExitNode => {
+                unsafe { moonlightNetbirdToggleExitNode() };
+                true
+            }
+            IntentKind::NetbirdExcludedRoutes => {
+                unsafe { moonlightNetbirdPromptExcludedRoutes() };
+                true
+            }
+            IntentKind::NetbirdSso => {
+                unsafe { moonlightNetbirdStartSso() };
+                true
+            }
+            IntentKind::NetbirdLogout => {
+                unsafe { moonlightNetbirdLogout() };
+                true
+            }
+            IntentKind::NetbirdToggleRoute => {
+                unsafe { moonlightNetbirdToggleRoute(value) };
+                true
+            }
+            IntentKind::NetbirdSelectExit => {
+                unsafe { moonlightNetbirdSelectExit(value) };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn handle_netbird_intent(
+        &mut self,
+        _kind: moonlight_nx2_ui::model::IntentKind,
+        _value: i32,
+    ) -> bool {
+        false
     }
 }
 

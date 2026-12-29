@@ -32,7 +32,27 @@ unsafe impl GlobalAlloc for Allocator {
 static ALLOCATOR: Allocator = Allocator;
 
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
+    use core::fmt::Write;
+    struct PanicText {
+        text: [u8; 400],
+        len: usize,
+    }
+    impl Write for PanicText {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let room = self.text.len() - self.len;
+            let n = s.len().min(room);
+            self.text[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.len += n;
+            Ok(())
+        }
+    }
+    let mut out = PanicText {
+        text: [0; 400],
+        len: 0,
+    };
+    let _ = write!(out, "runtime: Rust panic: {info}");
+    unsafe { moonlightPlatformLog(out.text.as_ptr(), out.len) };
     unsafe { moonlightPlatformAbort() }
 }
 

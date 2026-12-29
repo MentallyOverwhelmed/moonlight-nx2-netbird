@@ -55,6 +55,7 @@ const DIALOG_BUTTON: u32 = 88;
 const PAIRING_HEIGHT: u32 = 520;
 const CATEGORY_WIDTH: u32 = 460;
 const CONSOLE_CATEGORY: u8 = 3;
+const NETBIRD_CATEGORY: u8 = 4;
 const CATEGORY_HEIGHT: u32 = 80;
 const PANE_GAP: u32 = 58;
 const PANE_X: u32 = SIDE + CATEGORY_WIDTH + PANE_GAP;
@@ -1102,7 +1103,7 @@ impl Builder<'_> {
 
     fn category_list(&mut self, model: &Model) {
         let pal = self.pal;
-        let names = ["Picture", "Sound", "Controls", "This console"];
+        let names = ["Picture", "Sound", "Controls", "This console", "NetBird"];
         for (i, name) in (0u32..).zip(names) {
             let y = BODY_Y + 16 + i * (CATEGORY_HEIGHT + 12);
             self.item(
@@ -1264,15 +1265,18 @@ impl Builder<'_> {
         }
     }
 
-    fn export_row(&mut self, slot: u32) {
+    fn action_row(
+        &mut self,
+        id: u32,
+        slot: u32,
+        label: &str,
+        hint: &str,
+        action_text: &str,
+        action_color: u32,
+    ) {
         let pal = self.pal;
         let y = BODY_Y + 16 + slot * (ROW_HEIGHT + ROW_GAP);
-        self.item(
-            item::EXPORT_LOGS,
-            (PANE_X, y, PANE_WIDTH, ROW_HEIGHT),
-            0,
-            PANEL_RADIUS,
-        );
+        self.item(id, (PANE_X, y, PANE_WIDTH, ROW_HEIGHT), 0, PANEL_RADIUS);
         self.fill(
             PANE_X + ROW_PAD,
             y + ROW_HEIGHT,
@@ -1285,12 +1289,11 @@ impl Builder<'_> {
             PANE_X + ROW_PAD,
             y + 14,
             520,
-            "Export log",
+            label,
             OPTION,
             pal.ink,
             Align::Left,
         );
-        let hint = "Copy the newest log to the logs folder on the SD card";
         self.put(
             PANE_X + ROW_PAD,
             y + 54,
@@ -1305,11 +1308,442 @@ impl Builder<'_> {
             value_x - 38,
             y + ROW_HEIGHT / 2,
             VALUE_WIDTH,
-            "Copy",
+            action_text,
             VALUE,
-            pal.accent,
+            action_color,
             Align::Right,
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn netbird_row(
+        &mut self,
+        id: u32,
+        slot: u32,
+        label: &str,
+        hint: &str,
+        action_text: &str,
+        action_color: u32,
+    ) {
+        self.netbird_wide_row(
+            id,
+            slot,
+            PANE_X,
+            PANE_WIDTH,
+            label,
+            hint,
+            action_text,
+            action_color,
+        );
+    }
+
+    fn netbird_wide_row(
+        &mut self,
+        id: u32,
+        slot: u32,
+        x: u32,
+        width: u32,
+        label: &str,
+        hint: &str,
+        action_text: &str,
+        action_color: u32,
+    ) {
+        let pal = self.pal;
+        let y = BODY_Y + 8 + slot * 82;
+        self.item(id, (x, y, width, 78), 0, PANEL_RADIUS);
+        self.fill(x + ROW_PAD, y + 78, width - 2 * ROW_PAD, 2, pal.line, 0);
+        // The value gets the room the label leaves: it can be a long URL, so
+        // it shrinks a size first and still wraps instead of being cut to
+        // "https://ne...". The hint takes the width left of the value.
+        let value_face = if self.text_width(action_text, VALUE) > width / 2 {
+            HINT
+        } else {
+            VALUE
+        };
+        let value_width = (width - 2 * ROW_PAD).saturating_sub(
+            self.text_width(label, OPTION)
+                .max(self.text_width(action_text, value_face))
+                + 56,
+        );
+        self.put(
+            x + width - ROW_PAD - value_width,
+            y + 9,
+            value_width,
+            action_text,
+            value_face,
+            action_color,
+            Align::Right,
+        );
+        self.put(
+            x + ROW_PAD,
+            y + 9,
+            width - 2 * ROW_PAD,
+            label,
+            OPTION,
+            pal.ink,
+            Align::Left,
+        );
+        self.put(
+            x + ROW_PAD,
+            y + 44,
+            width - 2 * ROW_PAD,
+            hint,
+            HINT,
+            pal.dim,
+            Align::Left,
+        );
+    }
+
+    fn export_row(&mut self, slot: u32) {
+        let pal = self.pal;
+        self.action_row(
+            item::EXPORT_LOGS,
+            slot,
+            "Export log",
+            "Copy the newest log to the logs folder on the SD card",
+            "Copy",
+            pal.accent,
+        );
+    }
+
+    fn netbird_pane(&mut self, model: &Model) {
+        let pal = self.pal;
+        let nb = model.netbird();
+        let configured = nb.setup_key_set || nb.jwt_token_set;
+        if !configured {
+            let url = nb.management_url.as_str();
+            let using_default = url == "https://api.netbird.io" || url.is_empty();
+            self.netbird_row(
+                item::NETBIRD_MANAGEMENT_URL,
+                0,
+                "Do you have a self-hosted environment?",
+                "If yes put it below; official api.netbird.io is used by default",
+                if using_default { "api.netbird.io" } else { url },
+                if using_default { pal.dim } else { pal.accent },
+            );
+            self.netbird_row(
+                item::NETBIRD_SSO,
+                1,
+                "Setup key or SSO login",
+                "Choose how to sign in to NetBird",
+                "Choose",
+                pal.accent,
+            );
+            if !nb.last_error.as_str().is_empty() {
+                self.netbird_row(
+                    item::NETBIRD_TOGGLE,
+                    3,
+                    "Error",
+                    nb.last_error.as_str(),
+                    "Retry?",
+                    pal.accent,
+                );
+            }
+            if !nb.sso_url.as_str().is_empty() {
+                self.netbird_qr_dialog(nb);
+            }
+            return;
+        }
+        let status_text = if nb.enabled {
+            match nb.state {
+                1 => "Connecting",
+                2 => "Connected",
+                3 => "Error",
+                _ => "On",
+            }
+        } else {
+            "Off"
+        };
+        let status_color = if !nb.enabled || nb.state == 3 {
+            pal.dim
+        } else if nb.state == 2 {
+            pal.ok
+        } else {
+            pal.accent
+        };
+        let status_hint = if !nb.last_error.as_str().is_empty() {
+            format!("Error: {}", nb.last_error.as_str())
+        } else if nb.state == 2 {
+            format!("IP {} - {} peers", nb.self_ip.as_str(), nb.peer_count)
+        } else if nb.enabled {
+            String::from("Connecting to the NetBird management and signal servers")
+        } else {
+            String::from("Built-in NetBird VPN (userspace WireGuard)")
+        };
+        self.netbird_row(
+            item::NETBIRD_TOGGLE,
+            0,
+            "NetBird VPN",
+            &status_hint,
+            status_text,
+            status_color,
+        );
+        let peers = format!("{}", nb.peer_count);
+        self.netbird_row(
+            item::NETBIRD_PEERS,
+            1,
+            "Peers",
+            "Players in the NetBird network and their tunnel state",
+            &peers,
+            pal.accent,
+        );
+        self.netbird_row(
+            item::NETBIRD_MANAGEMENT_URL,
+            2,
+            "Management URL",
+            "Official api.netbird.io or your self-hosted server",
+            nb.management_url.as_str(),
+            pal.accent,
+        );
+        self.netbird_row(
+            item::NETBIRD_HOSTNAME,
+            3,
+            "Hostname",
+            "Name this console shows in the NetBird network",
+            nb.hostname.as_str(),
+            pal.accent,
+        );
+        self.netbird_row(
+            item::NETBIRD_ROUTES,
+            4,
+            "Subnet routes",
+            "Choose which advertised networks to use",
+            if nb.accept_routes { "Open" } else { "Disabled" },
+            if nb.accept_routes { pal.ok } else { pal.dim },
+        );
+        let exit_label = if !nb.accept_exit_node {
+            String::from("Off")
+        } else {
+            nb.exits_info
+                .as_str()
+                .lines()
+                .find_map(|line| {
+                    let mut f = line.split('\t');
+                    let n = f.next()?;
+                    (f.next() == Some("1")).then(|| String::from(n))
+                })
+                .unwrap_or_else(|| String::from("On"))
+        };
+        self.netbird_row(
+            item::NETBIRD_EXIT_NODE,
+            5,
+            "Exit node",
+            "Pick the peer that carries internet traffic",
+            &exit_label,
+            if nb.accept_exit_node { pal.ok } else { pal.dim },
+        );
+        self.netbird_row(
+            item::NETBIRD_LOGOUT,
+            6,
+            "Log out",
+            "Forget the saved credentials and stop the tunnel",
+            "Log out",
+            pal.dim,
+        );
+    }
+
+    /// Settings subpages get the full width of the page, with their own header
+    /// and footer so they read as a separate screen and not as the NetBird
+    /// category list.
+    fn netbird_subscreen(&mut self, model: &Model) {
+        let pal = self.pal;
+        let nb = model.netbird();
+        let view = model.netbird_view();
+        let (title, left): (&str, String) = match view {
+            1 => (
+                "NetBird - Subnet routes",
+                String::from("Select the routes to use"),
+            ),
+            2 => (
+                "NetBird - Exit node",
+                String::from("Pick the internet exit"),
+            ),
+            3 => ("NetBird - Peers", String::from("Connected peers")),
+            _ => ("NetBird - Sign in", String::from("Choose how to sign in")),
+        };
+        self.frame(
+            model,
+            &Chrome {
+                title,
+                left: &left,
+                keys: &[("B", "Back"), ("A", "Choose")],
+                cursor_home: 0,
+                ..Chrome::default()
+            },
+        );
+        match view {
+            1 => {
+                let routes = nb.routes_info.as_str();
+                if routes
+                    .lines()
+                    .all(|line| line.split('\t').next().unwrap_or("").is_empty())
+                {
+                    self.put(
+                        SIDE,
+                        BODY_Y + 28,
+                        CONTENT_WIDTH,
+                        "No subnet routes advertised by peers",
+                        BODY,
+                        pal.dim,
+                        Align::Left,
+                    );
+                }
+                for (index, line) in routes.lines().take(8).enumerate() {
+                    let mut f = line.split('\t');
+                    let net = f.next().unwrap_or("");
+                    let on = f.next() == Some("1");
+                    let peer = f.next().unwrap_or("");
+                    if net.is_empty() {
+                        continue;
+                    }
+                    let hint = format!("Advertised by {peer}");
+                    self.netbird_wide_row(
+                        item::NETBIRD_ROUTE_ITEM + index as u32,
+                        index as u32,
+                        SIDE,
+                        CONTENT_WIDTH,
+                        net,
+                        &hint,
+                        if on { "Selected" } else { "Off" },
+                        if on { pal.ok } else { pal.dim },
+                    );
+                }
+            }
+            2 => {
+                self.netbird_wide_row(
+                    item::NETBIRD_EXIT_OFF,
+                    0,
+                    SIDE,
+                    CONTENT_WIDTH,
+                    "No exit node",
+                    "Keep internet traffic on this network",
+                    if nb.accept_exit_node {
+                        "Use"
+                    } else {
+                        "Selected"
+                    },
+                    if nb.accept_exit_node {
+                        pal.dim
+                    } else {
+                        pal.accent
+                    },
+                );
+                for (index, line) in nb.exits_info.as_str().lines().take(8).enumerate() {
+                    let mut f = line.split('\t');
+                    let name = f.next().unwrap_or("");
+                    let selected = nb.accept_exit_node && f.next() == Some("1");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    self.netbird_wide_row(
+                        item::NETBIRD_EXIT_ITEM + index as u32,
+                        index as u32 + 1,
+                        SIDE,
+                        CONTENT_WIDTH,
+                        name,
+                        "Peer offering exit-node internet access",
+                        if selected { "Selected" } else { "Use" },
+                        if selected { pal.accent } else { pal.dim },
+                    );
+                }
+            }
+            3 => {
+                let peers = nb.peers_info.as_str();
+                if peers.is_empty() {
+                    self.put(
+                        SIDE,
+                        BODY_Y + 28,
+                        CONTENT_WIDTH,
+                        "No peers in the network yet",
+                        BODY,
+                        pal.dim,
+                        Align::Left,
+                    );
+                }
+                for (index, line) in peers.lines().take(9).enumerate() {
+                    let mut f = line.split('\t');
+                    let name = f.next().unwrap_or("");
+                    let ips = f.next().unwrap_or("");
+                    let path = f.next().unwrap_or("Idle");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let hint = format!("{ips} - {path}");
+                    let color = if path == "Direct" {
+                        pal.ok
+                    } else if path == "Relay" {
+                        pal.accent
+                    } else {
+                        pal.dim
+                    };
+                    self.netbird_wide_row(
+                        item::NETBIRD_PEERS + 1000 + index as u32,
+                        index as u32,
+                        SIDE,
+                        CONTENT_WIDTH,
+                        name,
+                        &hint,
+                        path,
+                        color,
+                    );
+                }
+            }
+            _ => {
+                self.netbird_wide_row(
+                    item::NETBIRD_SSO_CHOICE,
+                    0,
+                    SIDE,
+                    CONTENT_WIDTH,
+                    "SSO login",
+                    "Sign in with a QR code from your phone or browser",
+                    "Choose",
+                    pal.accent,
+                );
+                self.netbird_wide_row(
+                    item::NETBIRD_KEY_CHOICE,
+                    1,
+                    SIDE,
+                    CONTENT_WIDTH,
+                    "Setup key",
+                    "Enter an sk- setup key from the NetBird dashboard",
+                    "Choose",
+                    pal.accent,
+                );
+            }
+        }
+        if !nb.sso_url.as_str().is_empty() {
+            self.netbird_qr_dialog(nb);
+        }
+    }
+
+    fn netbird_qr_dialog(&mut self, nb: &crate::readout::NetbirdReadout) {
+        let url = nb.sso_url.as_str();
+        let pal = self.pal;
+        let (dx, dy) = self.dialog_panel(PAIRING_HEIGHT);
+        let inner = DIALOG_WIDTH - 2 * DIALOG_PAD;
+        self.put(
+            dx,
+            dy + 34,
+            inner,
+            "NetBird SSO login",
+            NAME,
+            pal.ink,
+            Align::Center,
+        );
+        let qr_size = self.qr_code(
+            dx + (inner - 220) / 2,
+            dy + 100,
+            nb.qr_size,
+            &nb.qr_modules,
+            url,
+        );
+        let hint = if qr_size == 0 {
+            "Waiting for the NetBird authorization link..."
+        } else {
+            "Scan with your phone or open the link below"
+        };
+        self.put(dx, dy + 336, inner, hint, BODY, pal.dim, Align::Center);
+        self.wrapped(dx + 40, dy + 384, inner - 80, url, HINT, pal.ink);
     }
 
     /// A choice this console cannot make now: greyed, with the reason at the right.
@@ -1366,6 +1800,10 @@ impl Builder<'_> {
     }
 
     fn settings_page(&mut self, model: &Model, settings_error: Option<&str>) {
+        if model.category() == NETBIRD_CATEGORY && model.netbird_view() != 0 {
+            self.netbird_subscreen(model);
+            return;
+        }
         let editing_keys: Keys = &[("\u{25c2}\u{25b8}", "Change"), ("B", "Done"), ("A", "Done")];
         let browsing_keys: Keys = if model.network_test() {
             &[
@@ -1415,6 +1853,9 @@ impl Builder<'_> {
         }
         if model.category() == CONSOLE_CATEGORY {
             self.export_row(count);
+        }
+        if model.category() == NETBIRD_CATEGORY {
+            self.netbird_pane(model);
         }
         if model.category() == 0 {
             self.unavailable_picture(model, PANE_X, PANE_WIDTH, count);

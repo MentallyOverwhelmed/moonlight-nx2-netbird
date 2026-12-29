@@ -269,6 +269,12 @@ impl<F: Files> Bridge<F> {
         }
     }
 
+    pub fn set_netbird(&mut self, netbird: crate::readout::NetbirdReadout) {
+        if self.model.set_netbird(netbird) {
+            self.revision += 1;
+        }
+    }
+
     pub fn set_stream(&mut self, stream: crate::readout::StreamReadout) {
         if self.model.set_stream(stream) {
             self.revision += 1;

@@ -110,6 +110,40 @@ mod wake_tests {
         }
         assert!(failed && close);
     }
+
+    #[test]
+    fn deadline_clears_superseded_start() {
+        let mut service = Service::new();
+        service.link_up = true;
+        service.superseded = Some(Pending {
+            id: 1,
+            op: Op::Start,
+            host: Host::default(),
+            deadline_ms: 0,
+            abandoned: false,
+        });
+        service.pending = Some(Pending {
+            id: 2,
+            op: Op::Stop,
+            host: Host::default(),
+            deadline_ms: 10,
+            abandoned: true,
+        });
+        service.check_deadline(10);
+        assert!(service.superseded.is_none());
+    }
+
+    #[test]
+    fn link_loss_closes_control() {
+        let mut service = Service::new();
+        service.link_up = true;
+        service.link_lost();
+        assert!(!service.link_up);
+        assert!(matches!(
+            service.next_output(),
+            Some(Output::Action(Action::CloseControl))
+        ));
+    }
 }
 
 /// Owned UI notifications; `Service::ui_event` turns one into a `ui::model::Event`.
@@ -705,7 +739,18 @@ impl Service {
                 self.act(Action::ResumeInput)
             }
             IntentKind::Exit => self.act(Action::Exit),
-            IntentKind::Covers => {}
+            IntentKind::Covers
+            | IntentKind::NetbirdToggle
+            | IntentKind::NetbirdSetupKey
+            | IntentKind::NetbirdManagementUrl
+            | IntentKind::NetbirdHostname
+            | IntentKind::NetbirdRoutes
+            | IntentKind::NetbirdToggleRoute
+            | IntentKind::NetbirdSelectExit
+            | IntentKind::NetbirdExitNode
+            | IntentKind::NetbirdExcludedRoutes
+            | IntentKind::NetbirdSso
+            | IntentKind::NetbirdLogout => {}
         }
     }
 
@@ -1976,6 +2021,7 @@ impl Service {
 
         self.stats.deadlines += 1;
         self.pending = None;
+        self.superseded = None;
         self.close_control();
         if !pending.abandoned {
             self.operation_failed(pending, "the PC did not answer in time", true);
@@ -1985,11 +2031,9 @@ impl Service {
 
     /// The control connection ended: fail pending work, close media, never replay.
     fn link_lost(&mut self) {
-        self.discard_upstream();
-        self.telemetry_negotiated = false;
+        self.close_control();
         self.superseded = None;
         let pending = self.pending.take();
-        self.link_up = false;
 
         let streaming = matches!(
             self.phase,

@@ -18,6 +18,8 @@
 #include <sys/socket.h>
 #include <switch.h>
 
+#include "thinnetbird/tsnx_moonlight.h"
+
 #define LOG_DIRECTORY "sdmc:/switch/moonlight-nx2/rust"
 #define PATH_BYTES 320
 #define EXPORT_DIRECTORY "sdmc:/switch/moonlight-nx2/logs"
@@ -173,6 +175,7 @@ bool moonlightPlatformNetStart(void)
         if (error == 0) {
             udp_receive_limit = config.udp_rx_buf_size;
             note_attempt(&used, udp_receive_limit, "ok");
+            moonlightNetbirdInit();
             return true;
         }
         snprintf(outcome, sizeof(outcome), "errno=%d", error);
@@ -180,7 +183,11 @@ bool moonlightPlatformNetStart(void)
         socketExit();
     }
     udp_receive_limit = fallback->udp_rx_buf_size;
-    return R_SUCCEEDED(socketInitializeDefault());
+    bool ok = R_SUCCEEDED(socketInitializeDefault());
+    if (ok) {
+        moonlightNetbirdInit();
+    }
+    return ok;
 }
 
 uint32_t moonlightPlatformUdpReceiveLimit(void) { return udp_receive_limit; }
@@ -205,7 +212,11 @@ void moonlightPlatformRandom(uint8_t *out, size_t bytes)
     memset(extra, 0, sizeof(extra));
     csrngExit();
 }
-void moonlightPlatformNetStop(void) { socketExit(); }
+void moonlightPlatformNetStop(void)
+{
+    moonlightNetbirdStop();
+    socketExit();
+}
 
 static HidNpadIdType source_id(int source)
 {
@@ -217,6 +228,16 @@ void moonlightPlatformInputStart(void)
     padConfigureInput(PLAYERS, HidNpadStyleSet_NpadStandard);
     for (int source = 0; source < SOURCES; source++)
         padInitialize(&pads[source], source_id(source));
+    /* Switch 2 defaults to a 1920x1080 touch range; ask for 1280x720 so the
+       parser's panel size matches. Older systems already report 1280x720. */
+    if (hosversionAtLeast(17, 0, 0) && R_SUCCEEDED(hidInitialize())) {
+        struct {
+            s32 width;
+            s32 height;
+            u64 aruid;
+        } range = {1280, 720, appletGetAppletResourceUserId()};
+        serviceDispatchIn(hidGetServiceSession(), 1004, range, .in_send_pid = true);
+    }
     hidInitializeTouchScreen();
 }
 

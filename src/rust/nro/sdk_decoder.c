@@ -62,7 +62,8 @@ Result moonlightSdkDecoderStart(uint32_t codec, uint32_t fps, const void *codec_
         .height = sdk.height,
         .image_count = sdk.buffers,
         .frame_rate = fps,
-        .tiling = ViddecTilingMode_PitchLinear,
+        .tiling = codec == ViddecCodec_Av1 ? ViddecTilingMode_BlockLinear
+                                         : ViddecTilingMode_PitchLinear,
         .color_policy = sdk.width >= 1920 || sdk.height >= 1080 ? 3 : 1,
         .max_sample_size = max_sample_bytes,
         .codec_config = codec_config,
@@ -104,7 +105,9 @@ Result moonlightSdkDecoderWait(uint32_t surface, uint64_t timeout_ns, bool *read
         return 0;
     if (R_FAILED(result))
         return result;
-    if (!frame.planes[0] || !frame.planes[1]) {
+    if ((frame.tiling == ViddecTilingMode_PitchLinear && (!frame.planes[0] || !frame.planes[1])) ||
+        (frame.tiling != ViddecTilingMode_PitchLinear &&
+         frame.tiling != ViddecTilingMode_BlockLinear)) {
         videoDecoderReleaseFrame(&sdk.decoder, &frame);
         return MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen);
     }
@@ -174,9 +177,14 @@ Result moonlightSdkDecoderRead(uint32_t surface, uint8_t *luma, uint8_t *chroma,
     if (surface >= sdk.count || !sdk.held[surface])
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     const VideoFrame *frame = &sdk.frames[surface];
+    if (frame->width > pitch || frame->height > rows)
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    if (frame->tiling == ViddecTilingMode_BlockLinear) {
+        *source_pitch = pitch;
+        return videoDecoderCopyFrame(&sdk.decoder, frame, luma, pitch, chroma, pitch);
+    }
     *source_pitch = frame->pitches[0];
-    if (frame->width > pitch || frame->height > rows || frame->pitches[0] < frame->width ||
-        frame->pitches[1] < frame->width)
+    if (frame->pitches[0] < frame->width || frame->pitches[1] < frame->width)
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     if (frame->pitches[0] == pitch && frame->pitches[1] == pitch) {
         memcpy(luma, frame->planes[0], pitch * frame->height);
